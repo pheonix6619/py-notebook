@@ -1,0 +1,232 @@
+package com.pynb.app.ui.console
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.UnfoldMore
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.pynb.app.R
+import com.pynb.app.domain.model.CellOutput
+import com.pynb.app.domain.model.ConsoleEntry
+import com.pynb.app.ui.shared.CellOutputsView
+import com.pynb.app.ui.shared.PlotZoomDialog
+
+@Composable
+fun ConsoleRoute(viewModel: ConsoleViewModel = hiltViewModel()) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(viewModel) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is ConsoleUiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
+            }
+        }
+    }
+
+    ConsoleScreen(state = state, snackbarHostState = snackbarHostState, onEvent = viewModel::onEvent)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConsoleScreen(
+    state: ConsoleUiState,
+    snackbarHostState: SnackbarHostState,
+    onEvent: (ConsoleUiEvent) -> Unit,
+) {
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(stringResource(R.string.tab_console))
+                        Text(
+                            text = "${stringResource(R.string.console_subtitle_shared)} · Python ${state.runtimeInfo.pythonVersion} · ${state.runtimeInfo.rssMb} MB",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { onEvent(ConsoleUiEvent.RestartKernel) }) {
+                        Icon(Icons.Outlined.RestartAlt, contentDescription = stringResource(R.string.kernel_restart))
+                    }
+                    IconButton(onClick = { onEvent(ConsoleUiEvent.ClearHistory) }) {
+                        Icon(Icons.Outlined.DeleteSweep, contentDescription = stringResource(R.string.console_clear))
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding(),
+        ) {
+            if (state.entries.isEmpty()) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(stringResource(R.string.console_empty_title), style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        stringResource(R.string.console_empty_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(state.entries, key = { it.id }) { entry ->
+                        ConsoleEntryCard(entry) { img -> onEvent(ConsoleUiEvent.ZoomImage(img)) }
+                    }
+                }
+            }
+
+            if (state.completions.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(state.completions, key = { it.name }) { suggestion ->
+                        SuggestionChip(
+                            onClick = { onEvent(ConsoleUiEvent.ApplyCompletion(suggestion)) },
+                            label = { Text(suggestion.name, style = MaterialTheme.typography.labelMedium) },
+                        )
+                    }
+                }
+            }
+
+            Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    IconButton(onClick = { onEvent(ConsoleUiEvent.ToggleMultiLine) }) {
+                        Icon(Icons.Outlined.UnfoldMore, contentDescription = stringResource(R.string.console_multiline))
+                    }
+                    OutlinedTextField(
+                        value = state.inputText,
+                        onValueChange = { onEvent(ConsoleUiEvent.InputChanged(it, it.length)) },
+                        placeholder = { Text(stringResource(R.string.console_input_hint)) },
+                        singleLine = !state.multiLineMode,
+                        maxLines = if (state.multiLineMode) 6 else 1,
+                        keyboardOptions = KeyboardOptions(
+                            imeAction = if (state.multiLineMode) ImeAction.Default else ImeAction.Send,
+                        ),
+                        keyboardActions = KeyboardActions(onSend = { onEvent(ConsoleUiEvent.SubmitInput) }),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FilledIconButton(
+                        onClick = {
+                            if (state.isExecuting) {
+                                onEvent(ConsoleUiEvent.InterruptExecution)
+                            } else {
+                                onEvent(ConsoleUiEvent.SubmitInput)
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (state.isExecuting) Icons.Outlined.Stop else Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = stringResource(
+                                if (state.isExecuting) R.string.notebook_stop else R.string.console_run,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    state.zoomedImage?.let { img ->
+        PlotZoomDialog(imageOutput = img, onDismiss = { onEvent(ConsoleUiEvent.ZoomImage(null)) })
+    }
+}
+
+@Composable
+private fun ConsoleEntryCard(
+    entry: ConsoleEntry,
+    onImageClick: (CellOutput.ImageOutput) -> Unit,
+) {
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = ">>> ${entry.code}",
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${entry.outcome.elapsedMs} ms",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            CellOutputsView(outputs = entry.outcome.outputs, onImageClick = onImageClick)
+        }
+    }
+}
