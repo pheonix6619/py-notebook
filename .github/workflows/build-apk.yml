@@ -3,6 +3,7 @@ name: Build py-nb APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
     inputs:
       bundle_sci_libs:

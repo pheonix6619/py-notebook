@@ -40,6 +40,9 @@ class OtaUpdateRepositoryImpl @Inject constructor(
         }
         try {
             val code = conn.responseCode
+            if (code == 404) {
+                return@withContext OtaStatus.UpToDate(current)
+            }
             if (code !in 200..299) {
                 return@withContext OtaStatus.Error("Update check failed (HTTP $code)")
             }
