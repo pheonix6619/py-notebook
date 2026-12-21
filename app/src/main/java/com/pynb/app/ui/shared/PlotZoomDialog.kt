@@ -23,11 +23,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -38,6 +40,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.pynb.app.R
 import com.pynb.app.domain.model.CellOutput
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun PlotZoomDialog(
@@ -45,11 +49,13 @@ fun PlotZoomDialog(
     onDismiss: () -> Unit,
     onShare: ((String) -> Unit)? = null,
 ) {
-    val bitmap = remember(imageOutput.base64Png) {
-        runCatching {
-            val bytes = Base64.decode(imageOutput.base64Png, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, imageOutput.base64Png) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                val bytes = Base64.decode(imageOutput.base64Png, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
     }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -63,9 +69,9 @@ fun PlotZoomDialog(
             color = MaterialTheme.colorScheme.background,
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                if (bitmap != null) {
+                bitmap?.let { loadedBitmap ->
                     Image(
-                        bitmap = bitmap,
+                        bitmap = loadedBitmap,
                         contentDescription = imageOutput.savedRelativePath,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier

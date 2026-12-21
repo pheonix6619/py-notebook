@@ -2,6 +2,7 @@ package com.pynb.app.ui.notebook.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -100,29 +101,33 @@ fun CodeCellCard(
             )
 
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                color = codeColors.codeSurface,
                 shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth().clickable(enabled = !isEditing, onClick = onTapCell),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        color = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        shape = MaterialTheme.shapes.small,
+                    )
+                    .clickable(enabled = !isEditing, onClick = onTapCell),
             ) {
                 val lineCount = maxOf(1, cell.source.lines().size)
+                val lineNumbersText = remember(lineCount) {
+                    (1..lineCount).joinToString("\n")
+                }
                 val scrollMod = if (wrapLines) Modifier else Modifier.horizontalScroll(rememberScrollState())
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    Column(
+                    Text(
+                        text = lineNumbersText,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = fontSizeSp,
+                        lineHeight = fontSizeSp * 1.45f,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .background(codeColors.gutterBackground)
                             .padding(horizontal = 8.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        for (n in 1..lineCount) {
-                            Text(
-                                text = n.toString(),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = fontSizeSp,
-                                lineHeight = fontSizeSp * 1.45f,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
+                    )
                     Box(modifier = Modifier.weight(1f).then(scrollMod).padding(10.dp)) {
                         if (isEditing) {
                             var tfv by remember(cell.id) {
@@ -175,7 +180,11 @@ fun CodeCellCard(
                 }
             }
 
-            CellOutputsView(outputs = cell.outputs, onImageClick = onImageClick)
+            CellOutputsView(
+                outputs = cell.outputs,
+                executionCount = cell.executionCount,
+                onImageClick = onImageClick,
+            )
         }
     }
 }

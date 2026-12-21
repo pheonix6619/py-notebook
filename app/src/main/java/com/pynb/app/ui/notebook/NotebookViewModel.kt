@@ -118,8 +118,10 @@ class NotebookViewModel @Inject constructor(
     private fun loadDocument() {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, errorMessage = null) }
+            launch {
+                runCatching { ensureKernelReady() }
+            }
             try {
-                ensureKernelReady()
                 val doc = loadNotebook(requestedFileName)
                 _state.update { current ->
                     current.copy(

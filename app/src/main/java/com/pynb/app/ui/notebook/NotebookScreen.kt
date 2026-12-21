@@ -190,7 +190,7 @@ private fun NotebookScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    items(state.cells, key = { it.id }) { cell ->
+                    items(state.cells, key = { it.id }, contentType = { it.type }) { cell ->
                         if (cell.type == CellType.MARKDOWN) {
                             MarkdownCellCard(
                                 cell = cell,

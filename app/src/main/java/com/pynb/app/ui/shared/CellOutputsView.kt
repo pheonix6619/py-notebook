@@ -23,11 +23,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
@@ -38,24 +44,56 @@ import androidx.compose.ui.unit.sp
 import com.pynb.app.domain.model.CellOutput
 import com.pynb.app.domain.model.TableOutput
 import com.pynb.app.ui.theme.LocalPyNbCodeColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CellOutputsView(
     outputs: List<CellOutput>,
     onImageClick: (CellOutput.ImageOutput) -> Unit,
     modifier: Modifier = Modifier,
+    executionCount: Int? = null,
 ) {
     if (outputs.isEmpty()) return
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    val codeColors = LocalPyNbCodeColors.current
+    val outLabel = executionCount?.let { "Out [$it]" } ?: "Output"
+
+    Surface(
+        color = codeColors.outputSurface,
+        shape = MaterialTheme.shapes.small,
+        modifier = modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small),
     ) {
-        outputs.forEach { output ->
-            when (output) {
-                is CellOutput.Stream -> StreamOutputCard(output)
-                is CellOutput.ExecuteResult -> ExecuteResultView(output)
-                is CellOutput.ImageOutput -> PlotOutputCard(output) { onImageClick(output) }
-                is CellOutput.ErrorOutput -> ErrorOutputCard(output)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(codeColors.outputHeaderBackground)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = outLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                outputs.forEach { output ->
+                    when (output) {
+                        is CellOutput.Stream -> StreamOutputCard(output)
+                        is CellOutput.ExecuteResult -> ExecuteResultView(output)
+                        is CellOutput.ImageOutput -> PlotOutputCard(output) { onImageClick(output) }
+                        is CellOutput.ErrorOutput -> ErrorOutputCard(output)
+                    }
+                }
             }
         }
     }
@@ -64,7 +102,7 @@ fun CellOutputsView(
 @Composable
 private fun StreamOutputCard(output: CellOutput.Stream) {
     val codeColors = LocalPyNbCodeColors.current
-    val bg = if (output.isStderr) codeColors.stderrContainer else MaterialTheme.colorScheme.surfaceContainerLowest
+    val bg = if (output.isStderr) codeColors.stderrContainer else codeColors.outputSurface
     val fg = if (output.isStderr) codeColors.onStderrContainer else MaterialTheme.colorScheme.onSurface
     Surface(
         color = bg,
@@ -109,6 +147,11 @@ private fun ExecuteResultView(output: CellOutput.ExecuteResult) {
 
 @Composable
 private fun DataFrameTableView(table: TableOutput) {
+    var showAllRows by remember(table) { mutableStateOf(false) }
+    val visibleRows = remember(table, showAllRows) {
+        if (showAllRows || table.rows.size <= 20) table.rows else table.rows.take(20)
+    }
+
     Surface(
         shape = MaterialTheme.shapes.small,
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -121,14 +164,23 @@ private fun DataFrameTableView(table: TableOutput) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = "DataFrame · ${table.totalRows} × ${table.totalCols}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
+                if (table.rows.size > 20) {
+                    TextButton(onClick = { showAllRows = !showAllRows }) {
+                        Text(
+                            text = if (showAllRows) "Show 20 rows" else "Show all ${table.rows.size}",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                }
             }
             Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                 Row(
@@ -148,7 +200,7 @@ private fun DataFrameTableView(table: TableOutput) {
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                table.rows.forEachIndexed { rowIdx, row ->
+                visibleRows.forEachIndexed { rowIdx, row ->
                     val rowBg = if (rowIdx % 2 == 1) {
                         MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.5f)
                     } else {
@@ -176,13 +228,15 @@ private fun DataFrameTableView(table: TableOutput) {
 
 @Composable
 private fun PlotOutputCard(output: CellOutput.ImageOutput, onClick: () -> Unit) {
-    val bitmap = remember(output.base64Png) {
-        runCatching {
-            val bytes = Base64.decode(output.base64Png, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, output.base64Png) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                val bytes = Base64.decode(output.base64Png, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
     }
-    if (bitmap == null) return
+    val loaded = bitmap ?: return
 
     Box(
         modifier = Modifier
@@ -192,7 +246,7 @@ private fun PlotOutputCard(output: CellOutput.ImageOutput, onClick: () -> Unit) 
             .clickable(onClick = onClick),
     ) {
         Image(
-            bitmap = bitmap,
+            bitmap = loaded,
             contentDescription = output.savedRelativePath ?: "Matplotlib figure",
             contentScale = ContentScale.FillWidth,
             modifier = Modifier.fillMaxWidth(),

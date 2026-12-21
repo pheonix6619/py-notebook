@@ -55,6 +55,7 @@ import com.pynb.app.domain.model.CellOutput
 import com.pynb.app.domain.model.ConsoleEntry
 import com.pynb.app.ui.shared.CellOutputsView
 import com.pynb.app.ui.shared.PlotZoomDialog
+import com.pynb.app.ui.theme.LocalPyNbCodeColors
 
 @Composable
 fun ConsoleRoute(viewModel: ConsoleViewModel = hiltViewModel()) {
@@ -204,29 +205,40 @@ private fun ConsoleEntryCard(
     entry: ConsoleEntry,
     onImageClick: (CellOutput.ImageOutput) -> Unit,
 ) {
+    val codeColors = LocalPyNbCodeColors.current
     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
+            Surface(
+                color = codeColors.codeSurface,
+                shape = MaterialTheme.shapes.small,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = ">>> ${entry.code}",
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = "${entry.outcome.elapsedMs} ms",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = ">>> ${entry.code}",
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${entry.outcome.elapsedMs} ms",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
-            CellOutputsView(outputs = entry.outcome.outputs, onImageClick = onImageClick)
+            CellOutputsView(
+                outputs = entry.outcome.outputs,
+                executionCount = entry.outcome.executionCount,
+                onImageClick = onImageClick,
+            )
         }
     }
 }

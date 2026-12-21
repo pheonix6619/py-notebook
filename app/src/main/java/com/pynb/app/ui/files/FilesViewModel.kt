@@ -81,13 +81,28 @@ class FilesViewModel @Inject constructor(
     private fun bootstrapWorkspace() {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, isBootingKernel = true, errorMessage = null) }
+            launch {
+                try {
+                    ensureKernelReady()
+                    val items = listWorkspaceItems()
+                    _state.update { current ->
+                        current.copy(
+                            isBootingKernel = false,
+                            allItems = items,
+                            visibleItems = filterItems(items, current.searchQuery, current.selectedFilter),
+                        )
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    _state.update { it.copy(isBootingKernel = false) }
+                }
+            }
             try {
-                ensureKernelReady()
                 val items = listWorkspaceItems()
                 _state.update { current ->
                     current.copy(
                         isLoading = false,
-                        isBootingKernel = false,
                         allItems = items,
                         visibleItems = filterItems(items, current.searchQuery, current.selectedFilter),
                     )
@@ -98,8 +113,7 @@ class FilesViewModel @Inject constructor(
                 _state.update {
                     it.copy(
                         isLoading = false,
-                        isBootingKernel = false,
-                        errorMessage = err.message ?: "Failed to initialize Python workspace",
+                        errorMessage = err.message ?: "Failed to load workspace",
                     )
                 }
             }

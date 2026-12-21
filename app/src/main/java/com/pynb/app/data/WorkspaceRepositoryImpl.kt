@@ -22,7 +22,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
         get() = pythonBridge.notebooksDir
 
     override suspend fun listItems(): List<WorkspaceItem> = withContext(Dispatchers.IO) {
-        pythonBridge.ensureModule()
+        ensureWorkspaceDirectories()
         val items = mutableListOf<WorkspaceItem>()
         collectDir(rootDir, WorkspaceCategory.NOTEBOOKS, prefix = "", filterExt = ".ipynb", out = items)
         collectDir(File(rootDir, "data"), WorkspaceCategory.DATA, prefix = "data/", filterExt = null, out = items)
@@ -34,7 +34,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun loadNotebook(fileName: String): NotebookDocument = withContext(Dispatchers.IO) {
-        pythonBridge.ensureModule()
+        ensureWorkspaceDirectories()
         val target = resolveSafeFile(normalizeIpynbName(fileName))
         if (!target.exists()) {
             throw IllegalArgumentException("Notebook not found: $fileName")
@@ -55,7 +55,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun createNotebook(requestedName: String): NotebookDocument = withContext(Dispatchers.IO) {
-        pythonBridge.ensureModule()
+        ensureWorkspaceDirectories()
         val base = normalizeIpynbName(requestedName).removeSuffix(".ipynb")
         var candidate = resolveSafeFile("$base.ipynb")
         var suffix = 1
@@ -101,7 +101,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun importFile(displayName: String, bytes: ByteArray): WorkspaceItem = withContext(Dispatchers.IO) {
-        pythonBridge.ensureModule()
+        ensureWorkspaceDirectories()
         val safeName = displayName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "imported.ipynb" }
         val isNotebook = safeName.endsWith(".ipynb", ignoreCase = true)
         val relative = if (isNotebook) safeName else "data/$safeName"
@@ -164,6 +164,12 @@ class WorkspaceRepositoryImpl @Inject constructor(
     private fun normalizeIpynbName(raw: String): String {
         val cleaned = raw.trim().replace('/', '_').replace('\\', '_').ifBlank { "Untitled" }
         return if (cleaned.endsWith(".ipynb", ignoreCase = true)) cleaned else "$cleaned.ipynb"
+    }
+
+    private fun ensureWorkspaceDirectories() {
+        rootDir.mkdirs()
+        File(rootDir, "data").mkdirs()
+        File(rootDir, "outputs").mkdirs()
     }
 
     private fun resolveSafeFile(relativePath: String): File {

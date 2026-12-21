@@ -1,6 +1,12 @@
 package com.pynb.app.ui.navigation
 
 import android.net.Uri
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -112,6 +118,10 @@ fun PyNbNavHost() {
                 navController = navController,
                 startDestination = TopDestination.FILES.route,
                 modifier = Modifier.weight(1f),
+                enterTransition = { fadeIn(tween(150)) },
+                exitTransition = { fadeOut(tween(120)) },
+                popEnterTransition = { fadeIn(tween(150)) },
+                popExitTransition = { fadeOut(tween(120)) },
             ) {
                 composable(TopDestination.FILES.route) {
                     FilesRoute(
@@ -129,6 +139,19 @@ fun PyNbNavHost() {
                 composable(
                     route = ROUTE_NOTEBOOK,
                     arguments = listOf(navArgument("fileName") { type = NavType.StringType }),
+                    enterTransition = {
+                        slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 3 } +
+                            fadeIn(tween(180))
+                    },
+                    exitTransition = {
+                        slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 3 } +
+                            fadeOut(tween(150))
+                    },
+                    popEnterTransition = { fadeIn(tween(160)) },
+                    popExitTransition = {
+                        slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 3 } +
+                            fadeOut(tween(140))
+                    },
                 ) {
                     NotebookRoute(onNavigateBack = { navController.popBackStack() })
                 }
