@@ -8,14 +8,15 @@ import com.pynb.app.domain.model.OtaStatus
 import com.pynb.app.domain.usecase.CheckForOtaUpdateUseCase
 import com.pynb.app.domain.usecase.DownloadOtaApkUseCase
 import com.pynb.app.domain.usecase.EnsureKernelReadyUseCase
-import com.pynb.app.domain.usecase.ExecutePythonCodeUseCase
 import com.pynb.app.domain.usecase.GetInstalledVersionUseCase
+import com.pynb.app.domain.usecase.InstallPythonPackageUseCase
 import com.pynb.app.domain.usecase.ObserveKernelRuntimeUseCase
 import com.pynb.app.domain.usecase.ObserveSettingsUseCase
 import com.pynb.app.domain.usecase.RefreshKernelRuntimeUseCase
 import com.pynb.app.domain.usecase.UpdateSettingsUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +32,7 @@ class SettingsViewModel @Inject constructor(
     private val updateSettings: UpdateSettingsUseCase,
     observeKernelRuntime: ObserveKernelRuntimeUseCase,
     private val ensureKernelReady: EnsureKernelReadyUseCase,
-    private val executePythonCode: ExecutePythonCodeUseCase,
+    private val installPythonPackage: InstallPythonPackageUseCase,
     private val refreshKernelRuntime: RefreshKernelRuntimeUseCase,
     getInstalledVersion: GetInstalledVersionUseCase,
     private val checkForOtaUpdate: CheckForOtaUpdateUseCase,
@@ -46,6 +47,9 @@ class SettingsViewModel @Inject constructor(
     private val _effects = Channel<SettingsUiEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
 
+    private var otaCheckJob: Job? = null
+    private var otaDownloadJob: Job? = null
+
     init {
         viewModelScope.launch {
             observeSettings().collect { current ->
@@ -58,7 +62,13 @@ class SettingsViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            runCatching { ensureKernelReady() }
+            try {
+                ensureKernelReady()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                _effects.send(SettingsUiEffect.ShowMessage(err.message ?: "Python failed to start"))
+            }
         }
         if (observeSettings().value.autoCheckOta) {
             triggerOtaCheck()
@@ -93,7 +103,8 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun triggerOtaCheck() {
-        viewModelScope.launch {
+        otaCheckJob?.cancel()
+        otaCheckJob = viewModelScope.launch {
             _state.update { it.copy(otaStatus = OtaStatus.Checking) }
             try {
                 val status = checkForOtaUpdate(_state.value.settings.otaSourceUrl)
@@ -107,7 +118,8 @@ class SettingsViewModel @Inject constructor(
     }
 
     private fun triggerOtaDownload(release: OtaReleaseInfo) {
-        viewModelScope.launch {
+        otaDownloadJob?.cancel()
+        otaDownloadJob = viewModelScope.launch {
             try {
                 downloadOtaApk(release).collect { status ->
                     _state.update { it.copy(otaStatus = status) }
@@ -129,12 +141,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _state.update { it.copy(showPipDialog = false, isInstallingPackage = true) }
             try {
-                val outcome = executePythonCode("%pip install $cleaned")
+                val outcome = installPythonPackage(cleaned)
                 refreshKernelRuntime()
                 val text = outcome.outputs
                     .filterIsInstance<CellOutput.Stream>()
                     .joinToString(" ") { it.text.trim() }
-                    .ifBlank { "Finished %pip install $cleaned" }
+                    .ifBlank { "Finished installing $cleaned" }
                 _effects.send(SettingsUiEffect.ShowMessage(text))
             } catch (cancel: CancellationException) {
                 throw cancel

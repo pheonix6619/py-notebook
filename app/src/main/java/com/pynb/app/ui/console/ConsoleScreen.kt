@@ -1,10 +1,12 @@
 package com.pynb.app.ui.console
 
+import android.content.res.Configuration
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -40,12 +43,19 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -80,20 +90,40 @@ private fun ConsoleScreen(
     snackbarHostState: SnackbarHostState,
     onEvent: (ConsoleUiEvent) -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    val config = LocalConfiguration.current
+    val isCompactLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenHeightDp < 500
+    var tfv by remember { mutableStateOf(TextFieldValue(state.inputText, TextRange(state.inputText.length))) }
+
+    LaunchedEffect(state.inputText) {
+        if (tfv.text != state.inputText) {
+            tfv = TextFieldValue(state.inputText, TextRange(state.inputText.length))
+        }
+    }
+    LaunchedEffect(state.entries.size) {
+        if (state.entries.isNotEmpty()) {
+            listState.animateScrollToItem(state.entries.lastIndex)
+        }
+    }
+
     Scaffold(
+        contentWindowInsets = WindowInsets(0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = {
                     Column {
                         Text(stringResource(R.string.tab_console))
-                        Text(
-                            text = "${stringResource(R.string.console_subtitle_shared)} · Python ${state.runtimeInfo.pythonVersion} · ${state.runtimeInfo.rssMb} MB",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        if (!isCompactLandscape) {
+                            Text(
+                                text = "${stringResource(R.string.console_subtitle_shared)} · Python ${state.runtimeInfo.pythonVersion} · ${state.runtimeInfo.rssMb} MB",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -129,9 +159,10 @@ private fun ConsoleScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(if (isCompactLandscape) 10.dp else 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 10.dp),
                 ) {
                     items(state.entries, key = { it.id }) { entry ->
                         ConsoleEntryCard(entry) { img -> onEvent(ConsoleUiEvent.ZoomImage(img)) }
@@ -159,15 +190,29 @@ private fun ConsoleScreen(
                     verticalAlignment = Alignment.Bottom,
                 ) {
                     IconButton(onClick = { onEvent(ConsoleUiEvent.ToggleMultiLine) }) {
-                        Icon(Icons.Outlined.UnfoldMore, contentDescription = stringResource(R.string.console_multiline))
+                        Icon(
+                            Icons.Outlined.UnfoldMore,
+                            contentDescription = stringResource(R.string.console_multiline),
+                            tint = if (state.multiLineMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
                     }
                     OutlinedTextField(
-                        value = state.inputText,
-                        onValueChange = { onEvent(ConsoleUiEvent.InputChanged(it, it.length)) },
+                        value = tfv,
+                        onValueChange = { updated ->
+                            tfv = updated
+                            onEvent(ConsoleUiEvent.InputChanged(updated.text, updated.selection.start))
+                        },
                         placeholder = { Text(stringResource(R.string.console_input_hint)) },
                         singleLine = !state.multiLineMode,
-                        maxLines = if (state.multiLineMode) 6 else 1,
+                        maxLines = if (state.multiLineMode) (if (isCompactLandscape) 3 else 6) else 1,
                         keyboardOptions = KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            capitalization = KeyboardCapitalization.None,
+                            keyboardType = KeyboardType.Ascii,
                             imeAction = if (state.multiLineMode) ImeAction.Default else ImeAction.Send,
                         ),
                         keyboardActions = KeyboardActions(onSend = { onEvent(ConsoleUiEvent.SubmitInput) }),

@@ -11,6 +11,7 @@ interface PythonKernelRepository {
 
     suspend fun ensureInitialized(): KernelRuntimeInfo
     suspend fun executeCode(code: String): ExecutionOutcome
+    suspend fun installPackage(packageSpec: String): ExecutionOutcome
     suspend fun interruptExecution(): Boolean
     suspend fun restartKernel(): KernelRuntimeInfo
     suspend fun fetchCompletions(code: String, cursorOffset: Int): List<CompletionSuggestion>

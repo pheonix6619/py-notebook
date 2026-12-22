@@ -11,6 +11,7 @@ import com.pynb.app.domain.usecase.CheckCodeDiagnosticsUseCase
 import com.pynb.app.domain.usecase.CompleteCodeUseCase
 import com.pynb.app.domain.usecase.EnsureKernelReadyUseCase
 import com.pynb.app.domain.usecase.ExecutePythonCodeUseCase
+import com.pynb.app.domain.usecase.ImportWorkspaceFileUseCase
 import com.pynb.app.domain.usecase.InterruptKernelUseCase
 import com.pynb.app.domain.usecase.LoadNotebookUseCase
 import com.pynb.app.domain.usecase.ObserveKernelRuntimeUseCase
@@ -18,6 +19,7 @@ import com.pynb.app.domain.usecase.ObserveSettingsUseCase
 import com.pynb.app.domain.usecase.ResolveShareFileUseCase
 import com.pynb.app.domain.usecase.RestartKernelUseCase
 import com.pynb.app.domain.usecase.SaveNotebookUseCase
+import com.pynb.app.ui.shared.datasetLoadSnippet
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -38,6 +40,7 @@ class NotebookViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val loadNotebook: LoadNotebookUseCase,
     private val saveNotebook: SaveNotebookUseCase,
+    private val importWorkspaceFile: ImportWorkspaceFileUseCase,
     private val resolveShareFile: ResolveShareFileUseCase,
     private val ensureKernelReady: EnsureKernelReadyUseCase,
     private val executePythonCode: ExecutePythonCodeUseCase,
@@ -61,12 +64,27 @@ class NotebookViewModel @Inject constructor(
     private var timerJob: Job? = null
     private var assistJob: Job? = null
 
+    override fun onCleared() {
+        activeRunJob?.cancel()
+        timerJob?.cancel()
+        assistJob?.cancel()
+        super.onCleared()
+    }
+
     init {
         viewModelScope.launch {
             observeKernelRuntime().collect { info -> _state.update { it.copy(runtimeInfo = info) } }
         }
         viewModelScope.launch {
-            observeSettings().collect { cfg -> _state.update { it.copy(settings = cfg) } }
+            observeSettings().collect { cfg ->
+                _state.update { current ->
+                    current.copy(
+                        settings = cfg,
+                        completions = if (!cfg.jediAutocomplete) emptyList() else current.completions,
+                        diagnosticsByCell = if (!cfg.astDiagnostics) emptyMap() else current.diagnosticsByCell,
+                    )
+                }
+            }
         }
         loadDocument()
     }
@@ -78,6 +96,10 @@ class NotebookViewModel @Inject constructor(
             NotebookUiEvent.DismissUnsavedDialog -> _state.update { it.copy(showUnsavedExitDialog = false) }
             NotebookUiEvent.SaveAndExit -> persistAndExit()
             NotebookUiEvent.DiscardAndExit -> viewModelScope.launch {
+                if (activeRunJob?.isActive == true) {
+                    runCatching { interruptKernel() }
+                    activeRunJob?.cancel()
+                }
                 _state.update { it.copy(showUnsavedExitDialog = false) }
                 _effects.send(NotebookUiEffect.NavigateBack)
             }
@@ -110,6 +132,7 @@ class NotebookViewModel @Inject constructor(
                 )
             }
             NotebookUiEvent.ExportNotebook -> exportCurrent()
+            is NotebookUiEvent.ImportDataset -> importDatasetAndInsertCell(event.displayName, event.bytes)
             is NotebookUiEvent.ZoomImage -> _state.update { it.copy(zoomedImage = event.image) }
             is NotebookUiEvent.ShareSavedImage -> shareRelative(event.relativePath, "image/png")
         }
@@ -145,26 +168,45 @@ class NotebookViewModel @Inject constructor(
         if (_state.value.hasUnsavedChanges) {
             _state.update { it.copy(showUnsavedExitDialog = true) }
         } else {
-            viewModelScope.launch { _effects.send(NotebookUiEffect.NavigateBack) }
+            viewModelScope.launch {
+                if (activeRunJob?.isActive == true) {
+                    runCatching { interruptKernel() }
+                    activeRunJob?.cancel()
+                }
+                _effects.send(NotebookUiEffect.NavigateBack)
+            }
         }
     }
 
     private fun persistAndExit() {
         viewModelScope.launch {
             _state.update { it.copy(showUnsavedExitDialog = false) }
-            persistCurrent(showToast = false)
-            _effects.send(NotebookUiEffect.NavigateBack)
+            val saved = persistCurrent(showToast = false)
+            if (saved) {
+                if (activeRunJob?.isActive == true) {
+                    runCatching { interruptKernel() }
+                    activeRunJob?.cancel()
+                }
+                _effects.send(NotebookUiEffect.NavigateBack)
+            }
         }
     }
 
     private fun updateSource(cellId: String, source: String, cursorOffset: Int) {
+        val prevText = _state.value.cells.firstOrNull { it.id == cellId }?.source
+        val textChanged = prevText != source
         _state.update { current ->
             current.copy(
-                cells = current.cells.map { cell -> if (cell.id == cellId) cell.copy(source = source) else cell },
+                cells = if (textChanged) {
+                    current.cells.map { cell -> if (cell.id == cellId) cell.copy(source = source) else cell }
+                } else {
+                    current.cells
+                },
                 activeCursorOffset = cursorOffset,
-                hasUnsavedChanges = true,
+                hasUnsavedChanges = current.hasUnsavedChanges || textChanged,
             )
         }
+        if (!textChanged) return
         assistJob?.cancel()
         val settings = _state.value.settings
         if (!settings.jediAutocomplete && !settings.astDiagnostics) return
@@ -211,7 +253,8 @@ class NotebookViewModel @Inject constructor(
             val startedMs = System.currentTimeMillis()
             startTelemetryTimer(startedMs)
             try {
-                val timeoutMs = _state.value.settings.cellTimeoutSeconds * 1000L
+                val timeoutSeconds = _state.value.settings.cellTimeoutSeconds
+                val timeoutMs = timeoutSeconds * 1000L
                 for ((idx, cellId) in targetCellIds.withIndex()) {
                     val cell = _state.value.cells.firstOrNull { it.id == cellId } ?: continue
                     _state.update { current ->
@@ -227,13 +270,13 @@ class NotebookViewModel @Inject constructor(
                     }
                     val outcome = withTimeoutOrNull(timeoutMs) { executePythonCode(cell.source) }
                     if (outcome == null) {
-                        interruptKernel()
+                        runCatching { interruptKernel() }
                         val timeoutErr = CellOutput.ErrorOutput(
                             errorName = "TimeoutError",
-                            errorValue = "Cell timed out after ${_state.value.settings.cellTimeoutSeconds}s",
+                            errorValue = "Cell timed out after ${timeoutSeconds}s",
                             tracebackLines = emptyList(),
                         )
-                        applyCellOutputs(cellId, null, null, listOf(timeoutErr))
+                        applyCellOutputs(cellId, cell.executionCount, cell.elapsedMs, listOf(timeoutErr))
                         break
                     }
                     applyCellOutputs(cellId, outcome.executionCount, outcome.elapsedMs, outcome.outputs)
@@ -354,29 +397,73 @@ class NotebookViewModel @Inject constructor(
             current.copy(
                 cells = updated,
                 editingCellId = if (current.editingCellId == cellId) null else current.editingCellId,
+                diagnosticsByCell = current.diagnosticsByCell - cellId,
+                completions = if (current.editingCellId == cellId) emptyList() else current.completions,
                 hasUnsavedChanges = true,
             )
         }
     }
 
-    private suspend fun persistCurrent(showToast: Boolean) {
+    private suspend fun persistCurrent(showToast: Boolean): Boolean {
         val current = _state.value
         val doc = NotebookDocument(
             fileName = current.fileName,
             pythonVersion = current.runtimeInfo.pythonVersion,
             cells = current.cells,
         )
-        val savedAt = saveNotebook(doc)
-        _state.update { it.copy(hasUnsavedChanges = false, lastSavedEpochMs = savedAt) }
-        if (showToast) {
-            _effects.send(NotebookUiEffect.ShowMessage("Saved ${current.fileName}"))
+        return try {
+            val savedAt = saveNotebook(doc)
+            _state.update { it.copy(hasUnsavedChanges = false, lastSavedEpochMs = savedAt) }
+            if (showToast) {
+                _effects.send(NotebookUiEffect.ShowMessage("Saved ${current.fileName}"))
+            }
+            true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (err: Exception) {
+            _effects.send(NotebookUiEffect.ShowMessage(err.message ?: "Failed to save ${current.fileName}"))
+            false
         }
     }
 
     private fun exportCurrent() {
         viewModelScope.launch {
-            persistCurrent(showToast = false)
-            shareRelative(_state.value.fileName, "application/x-ipynb+json")
+            if (persistCurrent(showToast = false)) {
+                shareRelative(_state.value.fileName, "application/x-ipynb+json")
+            }
+        }
+    }
+
+    private fun importDatasetAndInsertCell(displayName: String, bytes: ByteArray) {
+        viewModelScope.launch {
+            try {
+                val safeName = if (displayName.endsWith(".ipynb", ignoreCase = true)) {
+                    "${displayName.removeSuffix(".ipynb")}.txt"
+                } else {
+                    displayName
+                }
+                val imported = importWorkspaceFile(safeName, bytes)
+                val snippet = datasetLoadSnippet(imported.relativePath)
+                val newCell = NotebookCell(
+                    id = UUID.randomUUID().toString().take(8),
+                    type = CellType.CODE,
+                    source = snippet,
+                )
+                _state.update { current ->
+                    current.copy(
+                        cells = current.cells + newCell,
+                        activeCellId = newCell.id,
+                        editingCellId = newCell.id,
+                        activeCursorOffset = snippet.length,
+                        hasUnsavedChanges = true,
+                    )
+                }
+                _effects.send(NotebookUiEffect.ShowMessage("Added ${imported.relativePath} and inserted load cell"))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                _effects.send(NotebookUiEffect.ShowMessage(err.message ?: "Dataset import failed"))
+            }
         }
     }
 

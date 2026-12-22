@@ -43,6 +43,7 @@ class ConsoleViewModel @Inject constructor(
     val effects = _effects.receiveAsFlow()
 
     private var completionJob: Job? = null
+    private var lastCursorOffset: Int = 0
 
     init {
         viewModelScope.launch {
@@ -51,7 +52,13 @@ class ConsoleViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            runCatching { ensureKernelReady() }
+            try {
+                ensureKernelReady()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                _effects.send(ConsoleUiEffect.ShowMessage(err.message ?: "Python failed to start"))
+            }
         }
     }
 
@@ -60,12 +67,18 @@ class ConsoleViewModel @Inject constructor(
             is ConsoleUiEvent.InputChanged -> handleInputChanged(event.text, event.cursorOffset)
             ConsoleUiEvent.ToggleMultiLine -> _state.update { it.copy(multiLineMode = !it.multiLineMode) }
             ConsoleUiEvent.SubmitInput -> submitCode()
-            ConsoleUiEvent.InterruptExecution -> viewModelScope.launch { interruptKernel() }
+            ConsoleUiEvent.InterruptExecution -> viewModelScope.launch {
+                runCatching { interruptKernel() }
+            }
             ConsoleUiEvent.RestartKernel -> performRestart()
             ConsoleUiEvent.ClearHistory -> _state.update { it.copy(entries = emptyList()) }
             is ConsoleUiEvent.ApplyCompletion -> _state.update { current ->
+                val pos = lastCursorOffset.coerceIn(0, current.inputText.length)
+                val suffix = event.suggestion.insertSuffix
+                val updated = current.inputText.substring(0, pos) + suffix + current.inputText.substring(pos)
+                lastCursorOffset = pos + suffix.length
                 current.copy(
-                    inputText = current.inputText + event.suggestion.insertSuffix,
+                    inputText = updated,
                     completions = emptyList(),
                 )
             }
@@ -74,6 +87,7 @@ class ConsoleViewModel @Inject constructor(
     }
 
     private fun handleInputChanged(text: String, cursorOffset: Int) {
+        lastCursorOffset = cursorOffset
         _state.update { it.copy(inputText = text) }
         completionJob?.cancel()
         val currentSettings: AppSettings = observeSettings().value
@@ -109,7 +123,12 @@ class ConsoleViewModel @Inject constructor(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (err: Exception) {
-                _state.update { it.copy(isExecuting = false) }
+                _state.update { current ->
+                    current.copy(
+                        isExecuting = false,
+                        inputText = if (current.inputText.isEmpty()) code else current.inputText,
+                    )
+                }
                 _effects.send(ConsoleUiEffect.ShowMessage(err.message ?: "Execution failed"))
             }
         }

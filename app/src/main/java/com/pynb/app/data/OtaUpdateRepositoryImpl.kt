@@ -1,11 +1,16 @@
 package com.pynb.app.data
 
 import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import com.pynb.app.domain.model.OtaReleaseInfo
 import com.pynb.app.domain.model.OtaStatus
 import com.pynb.app.domain.repository.OtaUpdateRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -17,6 +22,7 @@ import java.net.URL
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
 
 @Singleton
 class OtaUpdateRepositoryImpl @Inject constructor(
@@ -30,15 +36,16 @@ class OtaUpdateRepositoryImpl @Inject constructor(
 
     override suspend fun checkForUpdate(repoSlugOrManifestUrl: String): OtaStatus = withContext(Dispatchers.IO) {
         val current = getInstalledVersionName()
-        val endpoint = resolveEndpoint(repoSlugOrManifestUrl)
-        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 15_000
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "py-nb-android/$current")
-        }
+        var conn: HttpURLConnection? = null
         try {
+            val endpoint = resolveEndpoint(repoSlugOrManifestUrl)
+            conn = openHttpsConnection(
+                urlString = endpoint,
+                connectTimeoutMs = 10_000,
+                readTimeoutMs = 15_000,
+                accept = "application/vnd.github+json",
+                userAgent = "py-nb-android/$current",
+            )
             val code = conn.responseCode
             if (code == 404) {
                 return@withContext OtaStatus.UpToDate(current)
@@ -48,16 +55,18 @@ class OtaUpdateRepositoryImpl @Inject constructor(
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val release = parseReleasePayload(body)
-                ?: return@withContext OtaStatus.Error("No .apk asset found in latest release")
+                ?: return@withContext OtaStatus.Error("No valid HTTPS .apk asset found in latest release")
             if (OtaVersionComparator.isNewer(release.versionName, current)) {
                 OtaStatus.UpdateAvailable(release)
             } else {
                 OtaStatus.UpToDate(current)
             }
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (err: Exception) {
             OtaStatus.Error(err.message ?: "Unable to check for updates")
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }
 
@@ -67,13 +76,15 @@ class OtaUpdateRepositoryImpl @Inject constructor(
         val targetApk = File(updatesDir, "py-nb-update.apk")
         val tempApk = File(updatesDir, "py-nb-update.apk.tmp")
 
-        val conn = (URL(release.apkDownloadUrl).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            setRequestProperty("User-Agent", "py-nb-android/${getInstalledVersionName()}")
-        }
+        var conn: HttpURLConnection? = null
         try {
+            conn = openHttpsConnection(
+                urlString = release.apkDownloadUrl,
+                connectTimeoutMs = 15_000,
+                readTimeoutMs = 30_000,
+                accept = null,
+                userAgent = "py-nb-android/${getInstalledVersionName()}",
+            )
             val code = conn.responseCode
             if (code !in 200..299) {
                 emit(OtaStatus.Error("Download failed (HTTP $code)"))
@@ -88,6 +99,7 @@ class OtaUpdateRepositoryImpl @Inject constructor(
                 tempApk.outputStream().use { output ->
                     val buffer = ByteArray(16 * 1024)
                     while (true) {
+                        coroutineContext.ensureActive()
                         val read = input.read(buffer)
                         if (read < 0) break
                         output.write(buffer, 0, read)
@@ -110,23 +122,102 @@ class OtaUpdateRepositoryImpl @Inject constructor(
                 return@flow
             }
 
+            if (!verifyApkSignatureMatchesInstalled(tempApk)) {
+                tempApk.delete()
+                emit(OtaStatus.Error("APK package or signing certificate verification failed"))
+                return@flow
+            }
+
             if (targetApk.exists()) targetApk.delete()
             if (!tempApk.renameTo(targetApk)) {
                 tempApk.copyTo(targetApk, overwrite = true)
                 tempApk.delete()
             }
             emit(OtaStatus.ReadyToInstall(targetApk.absolutePath))
+        } catch (cancel: CancellationException) {
+            tempApk.delete()
+            throw cancel
         } catch (err: Exception) {
             tempApk.delete()
             emit(OtaStatus.Error(err.message ?: "APK download failed"))
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }.flowOn(Dispatchers.IO)
 
+    private fun openHttpsConnection(
+        urlString: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        accept: String?,
+        userAgent: String,
+    ): HttpURLConnection {
+        var currentUrl = urlString.trim()
+        repeat(5) {
+            val parsed = URL(currentUrl)
+            if (!parsed.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("Only HTTPS update URLs are allowed")
+            }
+            val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                requestMethod = "GET"
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                if (accept != null) setRequestProperty("Accept", accept)
+                setRequestProperty("User-Agent", userAgent)
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val location = conn.getHeaderField("Location").orEmpty()
+                conn.disconnect()
+                if (location.isBlank()) {
+                    throw IllegalStateException("Redirect missing Location header")
+                }
+                currentUrl = URL(parsed, location).toString()
+                return@repeat
+            }
+            return conn
+        }
+        throw IllegalStateException("Too many redirects while fetching update")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkSignatureMatchesInstalled(apkFile: File): Boolean {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val installedInfo = pm.getPackageInfo(context.packageName, flags)
+        val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return false
+        if (archiveInfo.packageName != context.packageName) return false
+
+        val installedDigests = signingCertDigests(installedInfo)
+        val archiveDigests = signingCertDigests(archiveInfo)
+        if (installedDigests.isEmpty() || archiveDigests.isEmpty()) return false
+        return installedDigests == archiveDigests
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signingCertDigests(info: PackageInfo): Set<String> {
+        val rawSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
+        } else {
+            info.signatures
+        } ?: return emptySet()
+        return rawSigs.map { sig ->
+            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
     private fun resolveEndpoint(raw: String): String {
         val trimmed = raw.trim().ifBlank { "pheonix6619/py-notebook" }
-        return if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
+        return if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+            if (!trimmed.startsWith("https://", ignoreCase = true)) {
+                throw SecurityException("Update source URL must use HTTPS")
+            }
             trimmed
         } else {
             "https://api.github.com/repos/$trimmed/releases/latest"
@@ -137,11 +228,13 @@ class OtaUpdateRepositoryImpl @Inject constructor(
         val root = JSONObject(rawJson)
         if (root.has("apk_url")) {
             val ver = root.optString("version").ifBlank { return null }
+            val apkUrl = root.optString("apk_url").trim()
+            if (!apkUrl.startsWith("https://", ignoreCase = true)) return null
             return OtaReleaseInfo(
-                versionName = ver.removePrefix("v"),
+                versionName = ver.removePrefix("v").removePrefix("V"),
                 tagName = ver,
                 releaseNotes = root.optString("notes", ""),
-                apkDownloadUrl = root.optString("apk_url"),
+                apkDownloadUrl = apkUrl,
                 sizeBytes = root.optLong("size_bytes", 0L),
                 expectedSha256 = root.optString("sha256").ifBlank { null },
             )
@@ -153,14 +246,16 @@ class OtaUpdateRepositoryImpl @Inject constructor(
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name")
             if (!name.endsWith(".apk", ignoreCase = true)) continue
+            val apkUrl = asset.optString("browser_download_url").trim()
+            if (!apkUrl.startsWith("https://", ignoreCase = true)) continue
             val rawDigest = asset.optString("digest")
             val sha = rawDigest.removePrefix("sha256:").takeIf { it.length == 64 }
                 ?: extractSha256FromNotes(notes)
             return OtaReleaseInfo(
-                versionName = tagName.removePrefix("v"),
+                versionName = tagName.removePrefix("v").removePrefix("V"),
                 tagName = tagName,
                 releaseNotes = notes,
-                apkDownloadUrl = asset.optString("browser_download_url"),
+                apkDownloadUrl = apkUrl,
                 sizeBytes = asset.optLong("size", 0L),
                 expectedSha256 = sha,
             )
@@ -176,20 +271,30 @@ class OtaUpdateRepositoryImpl @Inject constructor(
 
 object OtaVersionComparator {
     fun isNewer(remoteVersion: String, currentVersion: String): Boolean {
-        val remoteParts = parseNumericParts(remoteVersion)
-        val currentParts = parseNumericParts(currentVersion)
-        val maxLen = maxOf(remoteParts.size, currentParts.size)
+        val remote = parseVersion(remoteVersion)
+        val current = parseVersion(currentVersion)
+        val maxLen = maxOf(remote.numbers.size, current.numbers.size)
         for (i in 0 until maxLen) {
-            val r = remoteParts.getOrElse(i) { 0 }
-            val c = currentParts.getOrElse(i) { 0 }
+            val r = remote.numbers.getOrElse(i) { 0 }
+            val c = current.numbers.getOrElse(i) { 0 }
             if (r != c) return r > c
         }
-        return false
+        // Stable release (no pre-release suffix) ranks newer than pre-release of same core version.
+        return when {
+            remote.preRelease == null && current.preRelease != null -> true
+            remote.preRelease != null && current.preRelease == null -> false
+            remote.preRelease != null && current.preRelease != null -> remote.preRelease > current.preRelease
+            else -> false
+        }
     }
 
-    private fun parseNumericParts(version: String): List<Int> =
-        version.removePrefix("v")
-            .substringBefore('-')
-            .split('.')
-            .map { it.toIntOrNull() ?: 0 }
+    private data class ParsedVersion(val numbers: List<Int>, val preRelease: String?)
+
+    private fun parseVersion(version: String): ParsedVersion {
+        val cleaned = version.trim().removePrefix("v").removePrefix("V")
+        val core = cleaned.substringBefore('-')
+        val pre = if (cleaned.contains('-')) cleaned.substringAfter('-').ifBlank { null } else null
+        val nums = core.split('.').map { it.toIntOrNull() ?: 0 }
+        return ParsedVersion(nums, pre)
+    }
 }

@@ -54,6 +54,13 @@ class ChaquopyPythonBridge @Inject constructor(
         }
     }
 
+    suspend fun callInstallPackage(packageSpec: String): String {
+        val (module, _) = ensureModule()
+        return withContext(Dispatchers.IO) {
+            module.callAttr("install_package", packageSpec).toString()
+        }
+    }
+
     suspend fun callInterrupt(): Boolean {
         val (module, _) = ensureModule()
         return withContext(Dispatchers.IO) {

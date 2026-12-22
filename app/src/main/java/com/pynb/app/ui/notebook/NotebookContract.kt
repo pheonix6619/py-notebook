@@ -57,6 +57,12 @@ sealed interface NotebookUiEvent {
     data object SaveNotebook : NotebookUiEvent
     data object ClearAllOutputs : NotebookUiEvent
     data object ExportNotebook : NotebookUiEvent
+    data class ImportDataset(val displayName: String, val bytes: ByteArray) : NotebookUiEvent {
+        override fun equals(other: Any?): Boolean =
+            other is ImportDataset && displayName == other.displayName && bytes.contentEquals(other.bytes)
+
+        override fun hashCode(): Int = displayName.hashCode() * 31 + bytes.contentHashCode()
+    }
     data class ZoomImage(val image: CellOutput.ImageOutput?) : NotebookUiEvent
     data class ShareSavedImage(val relativePath: String) : NotebookUiEvent
 }

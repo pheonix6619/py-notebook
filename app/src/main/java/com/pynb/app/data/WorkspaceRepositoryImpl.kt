@@ -45,11 +45,15 @@ class WorkspaceRepositoryImpl @Inject constructor(
     override suspend fun saveNotebook(document: NotebookDocument): Long = withContext(Dispatchers.IO) {
         val target = resolveSafeFile(normalizeIpynbName(document.fileName))
         target.parentFile?.mkdirs()
+        val encoded = IpynbCodec.encode(document)
         val tempFile = File(target.parentFile, "${target.name}.tmp")
-        tempFile.writeText(IpynbCodec.encode(document), Charsets.UTF_8)
-        if (!tempFile.renameTo(target)) {
-            target.writeText(tempFile.readText(Charsets.UTF_8), Charsets.UTF_8)
-            tempFile.delete()
+        try {
+            tempFile.writeText(encoded, Charsets.UTF_8)
+            if (!tempFile.renameTo(target)) {
+                tempFile.copyTo(target, overwrite = true)
+            }
+        } finally {
+            if (tempFile.exists()) tempFile.delete()
         }
         target.lastModified()
     }
@@ -95,8 +99,8 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     override suspend fun deleteItem(relativePath: String) = withContext(Dispatchers.IO) {
         val target = resolveSafeFile(relativePath)
-        if (target.exists()) {
-            target.delete()
+        if (target.exists() && !target.delete()) {
+            throw IllegalStateException("Could not delete ${target.name}")
         }
     }
 
@@ -174,10 +178,12 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     private fun resolveSafeFile(relativePath: String): File {
         val rootCanonical = rootDir.canonicalFile
+        val dataCanonical = File(rootCanonical, "data").canonicalFile
+        val outputsCanonical = File(rootCanonical, "outputs").canonicalFile
         val target = File(rootCanonical, relativePath).canonicalFile
-        val inside = target.parentFile == rootCanonical ||
-            target.parentFile?.parentFile == rootCanonical
-        if (!inside) {
+        val parent = target.parentFile
+        val inside = parent == rootCanonical || parent == dataCanonical || parent == outputsCanonical
+        if (!inside || target == rootCanonical || target == dataCanonical || target == outputsCanonical) {
             throw SecurityException("Invalid workspace path: $relativePath")
         }
         return target

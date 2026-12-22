@@ -1,6 +1,9 @@
 package com.pynb.app.ui.notebook
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,9 +46,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -59,7 +65,9 @@ import com.pynb.app.ui.notebook.components.CodeCellCard
 import com.pynb.app.ui.notebook.components.MarkdownCellCard
 import com.pynb.app.ui.notebook.components.PythonSymbolBar
 import com.pynb.app.ui.shared.PlotZoomDialog
+import com.pynb.app.ui.shared.readUriBytesWithName
 import com.pynb.app.ui.shared.shareWorkspaceFile
+import kotlinx.coroutines.launch
 
 @Composable
 fun NotebookRoute(
@@ -69,6 +77,23 @@ fun NotebookRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val datasetLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                readUriBytesWithName(context, uri)
+                    .onSuccess { (name, bytes) ->
+                        viewModel.onEvent(NotebookUiEvent.ImportDataset(name, bytes))
+                    }
+                    .onFailure { err ->
+                        snackbarHostState.showSnackbar(err.message ?: "Unable to read selected dataset")
+                    }
+            }
+        }
+    }
 
     BackHandler(enabled = state.hasUnsavedChanges) {
         viewModel.onEvent(NotebookUiEvent.BackRequested)
@@ -78,13 +103,22 @@ fun NotebookRoute(
         viewModel.effects.collect { effect ->
             when (effect) {
                 NotebookUiEffect.NavigateBack -> onNavigateBack()
-                is NotebookUiEffect.ShareLocalFile -> shareWorkspaceFile(context, effect.absolutePath, effect.mimeType)
+                is NotebookUiEffect.ShareLocalFile -> {
+                    if (!shareWorkspaceFile(context, effect.absolutePath, effect.mimeType)) {
+                        snackbarHostState.showSnackbar("No app available to share this file")
+                    }
+                }
                 is NotebookUiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
             }
         }
     }
 
-    NotebookScreen(state = state, snackbarHostState = snackbarHostState, onEvent = viewModel::onEvent)
+    NotebookScreen(
+        state = state,
+        snackbarHostState = snackbarHostState,
+        onEvent = viewModel::onEvent,
+        onAddDataset = { datasetLauncher.launch(arrayOf("*/*")) },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -93,14 +127,21 @@ private fun NotebookScreen(
     state: NotebookUiState,
     snackbarHostState: SnackbarHostState,
     onEvent: (NotebookUiEvent) -> Unit,
+    onAddDataset: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val isRunning = state.runningCellId != null
+    val config = LocalConfiguration.current
+    val isCompactLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenHeightDp < 500
+    val editingCell = state.editingCellId?.let { id -> state.cells.firstOrNull { it.id == id } }
+    val isEditingCodeCell = editingCell?.type == CellType.CODE
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 navigationIcon = {
                     IconButton(onClick = { onEvent(NotebookUiEvent.BackRequested) }) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = stringResource(R.string.notebook_back))
@@ -109,16 +150,18 @@ private fun NotebookScreen(
                 title = {
                     Column {
                         Text(state.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            text = if (state.hasUnsavedChanges) {
-                                stringResource(R.string.notebook_unsaved)
-                            } else {
-                                "${stringResource(R.string.notebook_saved)} · Python ${state.runtimeInfo.pythonVersion}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
+                        if (!isCompactLandscape) {
+                            Text(
+                                text = if (state.hasUnsavedChanges) {
+                                    stringResource(R.string.notebook_unsaved)
+                                } else {
+                                    "${stringResource(R.string.notebook_saved)} · Python ${state.runtimeInfo.pythonVersion}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -146,6 +189,10 @@ private fun NotebookScreen(
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.notebook_save)) },
                                 onClick = { menuExpanded = false; onEvent(NotebookUiEvent.SaveNotebook) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.notebook_add_dataset)) },
+                                onClick = { menuExpanded = false; onAddDataset() },
                             )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.notebook_clear_outputs)) },
@@ -187,9 +234,28 @@ private fun NotebookScreen(
                 }
                 else -> LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(
+                        horizontal = if (isCompactLandscape) 12.dp else 16.dp,
+                        vertical = if (isCompactLandscape) 8.dp else 16.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (isCompactLandscape) 8.dp else 12.dp),
                 ) {
+                    if (state.cells.isEmpty()) {
+                        item(key = "empty_state") {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp, horizontal = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(stringResource(R.string.notebook_empty_title), style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    stringResource(R.string.notebook_empty_body),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                     items(state.cells, key = { it.id }, contentType = { it.type }) { cell ->
                         if (cell.type == CellType.MARKDOWN) {
                             MarkdownCellCard(
@@ -198,6 +264,8 @@ private fun NotebookScreen(
                                 onTapEdit = { onEvent(NotebookUiEvent.FocusCell(cell.id, enterEdit = true)) },
                                 onDoneEdit = { onEvent(NotebookUiEvent.ExitEditMode) },
                                 onSourceChange = { src -> onEvent(NotebookUiEvent.UpdateCellSource(cell.id, src, src.length)) },
+                                onMoveUp = { onEvent(NotebookUiEvent.MoveCell(cell.id, -1)) },
+                                onMoveDown = { onEvent(NotebookUiEvent.MoveCell(cell.id, 1)) },
                                 onToggleToCode = { onEvent(NotebookUiEvent.ToggleCellType(cell.id)) },
                                 onDelete = { onEvent(NotebookUiEvent.DeleteCell(cell.id)) },
                             )
@@ -246,8 +314,8 @@ private fun NotebookScreen(
                 }
             }
 
-            if (state.editingCellId != null && (state.settings.codingSymbolBar || state.completions.isNotEmpty())) {
-                val targetCellId = state.editingCellId
+            if (isEditingCodeCell && editingCell != null && (state.settings.codingSymbolBar || state.completions.isNotEmpty())) {
+                val targetCellId = editingCell.id
                 PythonSymbolBar(
                     isRunning = isRunning,
                     completions = state.completions,

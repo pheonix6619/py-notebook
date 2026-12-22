@@ -99,6 +99,7 @@ private class FakeKernelRepository : PythonKernelRepository {
     override val runtimeInfo: StateFlow<KernelRuntimeInfo> = info
     override suspend fun ensureInitialized() = info.value
     override suspend fun executeCode(code: String) = ExecutionOutcome(true, 1, 1.0, 40.0, emptyList())
+    override suspend fun installPackage(packageSpec: String) = ExecutionOutcome(true, 1, 1.0, 40.0, emptyList())
     override suspend fun interruptExecution() = true
     override suspend fun restartKernel() = info.value
     override suspend fun fetchCompletions(code: String, cursorOffset: Int): List<CompletionSuggestion> = emptyList()

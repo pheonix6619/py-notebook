@@ -1,7 +1,6 @@
 package com.pynb.app.ui.files
 
 import com.pynb.app.domain.model.KernelRuntimeInfo
-import com.pynb.app.domain.model.WorkspaceCategory
 import com.pynb.app.domain.model.WorkspaceItem
 
 enum class WorkspaceFilter {
@@ -22,6 +21,7 @@ data class FilesUiState(
     val runtimeInfo: KernelRuntimeInfo = KernelRuntimeInfo(),
     val showCreateDialog: Boolean = false,
     val renameTarget: WorkspaceItem? = null,
+    val datasetTarget: WorkspaceItem? = null,
 )
 
 sealed interface FilesUiEvent {
@@ -34,6 +34,7 @@ sealed interface FilesUiEvent {
     data class CreateNotebook(val name: String) : FilesUiEvent
     data class OpenRenameDialog(val item: WorkspaceItem) : FilesUiEvent
     data object DismissRenameDialog : FilesUiEvent
+    data object DismissDatasetDialog : FilesUiEvent
     data class RenameNotebook(val currentName: String, val newName: String) : FilesUiEvent
     data class DeleteItem(val item: WorkspaceItem) : FilesUiEvent
     data class ShareItem(val item: WorkspaceItem) : FilesUiEvent

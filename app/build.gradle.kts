@@ -27,15 +27,13 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            val keystorePath = System.getenv("PYNB_KEYSTORE_PATH")
-            if (!keystorePath.isNullOrBlank()) {
+        val keystorePath = System.getenv("PYNB_KEYSTORE_PATH")
+        if (!keystorePath.isNullOrBlank()) {
+            create("release") {
                 storeFile = file(keystorePath)
                 storePassword = System.getenv("PYNB_KEYSTORE_PASS")
                 keyAlias = System.getenv("PYNB_KEY_ALIAS")
                 keyPassword = System.getenv("PYNB_KEY_PASS")
-            } else {
-                initWith(getByName("debug"))
             }
         }
     }
@@ -44,7 +42,17 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("release")
+            val releaseSigning = signingConfigs.findByName("release")
+            val allowDebugSigning = (project.findProperty("allowDebugReleaseSigning") as String?)
+                ?.toBooleanStrictOrNull() ?: false
+            signingConfig = when {
+                releaseSigning != null -> releaseSigning
+                allowDebugSigning -> signingConfigs.getByName("debug")
+                else -> {
+                    logger.warn("PYNB_KEYSTORE_PATH is not set; building unsigned release APK.")
+                    null
+                }
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -31,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,6 +44,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -133,9 +137,11 @@ fun CodeCellCard(
                             var tfv by remember(cell.id) {
                                 mutableStateOf(TextFieldValue(cell.source, TextRange(cell.source.length)))
                             }
-                            if (tfv.text != cell.source) {
-                                val targetPos = activeCursorOffset.coerceIn(0, cell.source.length)
-                                tfv = TextFieldValue(cell.source, TextRange(targetPos))
+                            LaunchedEffect(cell.source, activeCursorOffset) {
+                                if (tfv.text != cell.source) {
+                                    val targetPos = activeCursorOffset.coerceIn(0, cell.source.length)
+                                    tfv = TextFieldValue(cell.source, TextRange(targetPos))
+                                }
                             }
                             BasicTextField(
                                 value = tfv,
@@ -143,6 +149,11 @@ fun CodeCellCard(
                                     tfv = updated
                                     onSourceChange(updated.text, updated.selection.start)
                                 },
+                                keyboardOptions = KeyboardOptions(
+                                    autoCorrectEnabled = false,
+                                    capitalization = KeyboardCapitalization.None,
+                                    keyboardType = KeyboardType.Ascii,
+                                ),
                                 textStyle = TextStyle(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = fontSizeSp,

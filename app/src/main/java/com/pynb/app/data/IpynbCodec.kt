@@ -139,7 +139,22 @@ object IpynbCodec {
         is CellOutput.ExecuteResult -> JSONObject()
             .put("output_type", "execute_result")
             .put("execution_count", output.executionCount ?: JSONObject.NULL)
-            .put("data", JSONObject().put("text/plain", output.plainText))
+            .put("data", JSONObject().put("text/plain", toLinesArray(output.plainText)))
+            .apply {
+                output.table?.let { tbl ->
+                    val headers = JSONArray(tbl.headers)
+                    val rows = JSONArray()
+                    tbl.rows.forEach { rows.put(JSONArray(it)) }
+                    put(
+                        "table",
+                        JSONObject()
+                            .put("headers", headers)
+                            .put("rows", rows)
+                            .put("total_rows", tbl.totalRows)
+                            .put("total_cols", tbl.totalCols),
+                    )
+                }
+            }
             .put("metadata", JSONObject())
         is CellOutput.ImageOutput -> JSONObject()
             .put("output_type", "display_data")
@@ -173,16 +188,25 @@ object IpynbCodec {
         val rowRegex = Regex("<tr[^>]*>(.*?)</tr>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         val cellRegex = Regex("<t[hd][^>]*>(.*?)</t[hd]>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         val tagStrip = Regex("<[^>]+>")
-        val extracted = rowRegex.findAll(html).map { rowMatch ->
+        val allRows = rowRegex.findAll(html).map { rowMatch ->
             cellRegex.findAll(rowMatch.groupValues[1]).map { cellMatch ->
-                tagStrip.replace(cellMatch.groupValues[1], "").trim()
+                unescapeHtmlEntities(tagStrip.replace(cellMatch.groupValues[1], "").trim())
             }.toList()
         }.filter { it.isNotEmpty() }.toList()
-        if (extracted.size < 2) return null
-        val headers = extracted.first()
-        val bodyRows = extracted.drop(1).take(60)
-        return TableOutput(headers, bodyRows, bodyRows.size, headers.size)
+        if (allRows.size < 2) return null
+        val headers = allRows.first()
+        val totalBodyRows = allRows.size - 1
+        val bodyRows = allRows.drop(1).take(60)
+        return TableOutput(headers, bodyRows, totalBodyRows, headers.size)
     }
+
+    private fun unescapeHtmlEntities(text: String): String = text
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
 
     fun readTextOrLines(raw: Any?): String = when (raw) {
         is JSONArray -> (0 until raw.length()).joinToString("") { raw.optString(it) }

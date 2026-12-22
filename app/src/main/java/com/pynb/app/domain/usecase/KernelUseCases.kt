@@ -26,6 +26,12 @@ class ExecutePythonCodeUseCase @Inject constructor(
     suspend operator fun invoke(code: String): ExecutionOutcome = repository.executeCode(code)
 }
 
+class InstallPythonPackageUseCase @Inject constructor(
+    private val repository: PythonKernelRepository,
+) {
+    suspend operator fun invoke(packageSpec: String): ExecutionOutcome = repository.installPackage(packageSpec)
+}
+
 class InterruptKernelUseCase @Inject constructor(
     private val repository: PythonKernelRepository,
 ) {

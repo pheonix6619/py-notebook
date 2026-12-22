@@ -57,8 +57,12 @@ fun WorkspaceItemCard(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val sizeText = Formatter.formatShortFileSize(context, item.sizeBytes)
-    val relTime = DateUtils.getRelativeTimeSpanString(item.modifiedEpochMs)
+    val sizeText = remember(context, item.sizeBytes) {
+        Formatter.formatShortFileSize(context, item.sizeBytes)
+    }
+    val relTime = remember(item.modifiedEpochMs) {
+        DateUtils.getRelativeTimeSpanString(item.modifiedEpochMs).toString()
+    }
 
     val icon = when (item.category) {
         WorkspaceCategory.NOTEBOOKS -> if (item.isPinned) Icons.Outlined.Description else Icons.Outlined.Code

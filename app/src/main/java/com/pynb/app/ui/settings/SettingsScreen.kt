@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -42,12 +43,17 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -69,7 +75,10 @@ fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
-                is SettingsUiEffect.InstallApk -> launchApkInstaller(context, effect.apkAbsolutePath)
+                is SettingsUiEffect.InstallApk -> {
+                    val msg = launchApkInstaller(context, effect.apkAbsolutePath)
+                    if (msg != null) snackbarHostState.showSnackbar(msg)
+                }
                 is SettingsUiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
             }
         }
@@ -86,9 +95,18 @@ private fun SettingsScreen(
     onEvent: (SettingsUiEvent) -> Unit,
 ) {
     val settings = state.settings
+    var sliderDraft by remember(settings.cellTimeoutSeconds) {
+        mutableFloatStateOf(settings.cellTimeoutSeconds.toFloat())
+    }
     Scaffold(
+        contentWindowInsets = WindowInsets(0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.tab_settings)) }) },
+        topBar = {
+            TopAppBar(
+                windowInsets = WindowInsets(0),
+                title = { Text(stringResource(R.string.tab_settings)) },
+            )
+        },
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier.fillMaxSize().padding(innerPadding),
@@ -159,12 +177,16 @@ private fun SettingsScreen(
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(stringResource(R.string.settings_timeout), style = MaterialTheme.typography.bodyLarge)
-                            Text("${settings.cellTimeoutSeconds}s", style = MaterialTheme.typography.labelMedium)
+                            Text("${sliderDraft.toInt()}s", style = MaterialTheme.typography.labelMedium)
                         }
                         Slider(
-                            value = settings.cellTimeoutSeconds.toFloat(),
-                            onValueChange = { onEvent(SettingsUiEvent.SetCellTimeout(it.toInt())) },
+                            value = sliderDraft,
+                            onValueChange = { sliderDraft = it },
+                            onValueChangeFinished = {
+                                onEvent(SettingsUiEvent.SetCellTimeout(sliderDraft.toInt()))
+                            },
                             valueRange = 30f..600f,
+                            steps = 18,
                         )
                     }
                 }
@@ -302,13 +324,16 @@ private fun AccentPickerRow(selected: AccentPalette, onSelect: (AccentPalette) -
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(CircleShape)
-                    .background(palette.swatchColor())
+                    .background(palette.swatchColor(), CircleShape)
                     .then(
                         if (isSelected) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
                         else Modifier,
                     )
-                    .clickable { onSelect(palette) },
+                    .semantics {
+                        contentDescription = palette.name.lowercase().replaceFirstChar { it.uppercase() }
+                        this.selected = isSelected
+                    }
+                    .clickable(role = Role.RadioButton) { onSelect(palette) },
             ) {
                 if (isSelected) {
                     Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.onSwatchColor())
@@ -326,7 +351,10 @@ private fun SwitchRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

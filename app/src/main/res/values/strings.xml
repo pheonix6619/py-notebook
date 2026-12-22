@@ -17,9 +17,14 @@
     <string name="files_filter_data">data/</string>
     <string name="files_filter_outputs">outputs/</string>
     <string name="files_new_notebook">New Notebook</string>
+    <string name="files_add_dataset">Add dataset</string>
     <string name="files_import">Import</string>
     <string name="files_empty_title">No workspace files yet</string>
     <string name="files_empty_body">Create a new Python notebook or import an .ipynb or CSV dataset to get started offline.</string>
+    <string name="dataset_empty_title">No datasets yet</string>
+    <string name="dataset_empty_body">Add CSV, TSV, JSON, Excel, or text datasets to load them offline in pandas using data/&lt;filename&gt;.</string>
+    <string name="dataset_copy_snippet">Copy Python code</string>
+    <string name="dataset_snippet_copied">Load snippet copied to clipboard</string>
     <string name="files_retry">Retry</string>
     <string name="files_delete">Delete</string>
     <string name="files_rename">Rename</string>
@@ -37,6 +42,7 @@
     <string name="notebook_add_code">+ Code</string>
     <string name="notebook_add_markdown">+ Markdown</string>
     <string name="notebook_clear_outputs">Clear all outputs</string>
+    <string name="notebook_add_dataset">Add dataset</string>
     <string name="notebook_export_ipynb">Export .ipynb</string>
     <string name="notebook_save">Save</string>
     <string name="notebook_discard">Discard</string>

@@ -46,6 +46,9 @@ class PythonKernelRepositoryImpl @Inject constructor(
         }
     }
 
+    override suspend fun installPackage(packageSpec: String): ExecutionOutcome =
+        KernelPayloadParser.parseExecutionOutcome(pythonBridge.callInstallPackage(packageSpec))
+
     override suspend fun interruptExecution(): Boolean = pythonBridge.callInterrupt()
 
     override suspend fun restartKernel(): KernelRuntimeInfo {

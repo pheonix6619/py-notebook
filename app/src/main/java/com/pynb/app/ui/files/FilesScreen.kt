@@ -7,8 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,6 +20,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
@@ -30,25 +35,34 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pynb.app.R
+import com.pynb.app.domain.model.WorkspaceItem
 import com.pynb.app.ui.shared.NamePromptDialog
+import com.pynb.app.ui.shared.datasetLoadSnippet
 import com.pynb.app.ui.shared.readUriBytesWithName
 import com.pynb.app.ui.shared.shareWorkspaceFile
+import kotlinx.coroutines.launch
 
 @Composable
 fun FilesRoute(
@@ -58,14 +72,20 @@ fun FilesRoute(
     val uiState by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            val loaded = readUriBytesWithName(context, uri)
-            if (loaded != null) {
-                viewModel.onEvent(FilesUiEvent.ImportBytes(loaded.first, loaded.second))
+            scope.launch {
+                readUriBytesWithName(context, uri)
+                    .onSuccess { (name, bytes) ->
+                        viewModel.onEvent(FilesUiEvent.ImportBytes(name, bytes))
+                    }
+                    .onFailure { err ->
+                        snackbarHostState.showSnackbar(err.message ?: "Unable to read selected file")
+                    }
             }
         }
     }
@@ -74,7 +94,11 @@ fun FilesRoute(
         viewModel.effects.collect { effect ->
             when (effect) {
                 is FilesUiEffect.NavigateToNotebook -> onOpenNotebook(effect.fileName)
-                is FilesUiEffect.ShareLocalFile -> shareWorkspaceFile(context, effect.absolutePath, effect.mimeType)
+                is FilesUiEffect.ShareLocalFile -> {
+                    if (!shareWorkspaceFile(context, effect.absolutePath, effect.mimeType)) {
+                        snackbarHostState.showSnackbar("No app available to share this file")
+                    }
+                }
                 is FilesUiEffect.ShowMessage -> snackbarHostState.showSnackbar(effect.message)
             }
         }
@@ -96,12 +120,19 @@ private fun FilesScreen(
     onEvent: (FilesUiEvent) -> Unit,
     onLaunchImport: () -> Unit,
 ) {
-    var showSearch by remember { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var deleteCandidate by remember { mutableStateOf<WorkspaceItem?>(null) }
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val copiedMsg = stringResource(R.string.dataset_snippet_copied)
+    val isDataTab = state.selectedFilter == WorkspaceFilter.DATA
 
     Scaffold(
+        contentWindowInsets = WindowInsets(0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
+                windowInsets = WindowInsets(0),
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -126,11 +157,19 @@ private fun FilesScreen(
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { onEvent(FilesUiEvent.OpenCreateDialog) },
-                icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.files_new_notebook)) },
-            )
+            if (isDataTab) {
+                ExtendedFloatingActionButton(
+                    onClick = onLaunchImport,
+                    icon = { Icon(Icons.Outlined.FileUpload, contentDescription = null) },
+                    text = { Text(stringResource(R.string.files_add_dataset)) },
+                )
+            } else {
+                ExtendedFloatingActionButton(
+                    onClick = { onEvent(FilesUiEvent.OpenCreateDialog) },
+                    icon = { Icon(Icons.Outlined.Add, contentDescription = null) },
+                    text = { Text(stringResource(R.string.files_new_notebook)) },
+                )
+            }
         },
     ) { innerPadding ->
         Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
@@ -151,7 +190,27 @@ private fun FilesScreen(
                     CircularProgressIndicator()
                 }
                 state.errorMessage != null -> ErrorStateBox(state.errorMessage) { onEvent(FilesUiEvent.Refresh) }
-                state.visibleItems.isEmpty() -> EmptyWorkspaceBox { onEvent(FilesUiEvent.OpenCreateDialog) }
+                state.visibleItems.isEmpty() -> if (isDataTab && state.searchQuery.isBlank()) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(stringResource(R.string.dataset_empty_title), style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            stringResource(R.string.dataset_empty_body),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Button(onClick = onLaunchImport) {
+                            Text(stringResource(R.string.files_add_dataset))
+                        }
+                    }
+                } else {
+                    EmptyWorkspaceBox { onEvent(FilesUiEvent.OpenCreateDialog) }
+                }
                 else -> LazyColumn(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -162,12 +221,90 @@ private fun FilesScreen(
                             onClick = { onEvent(FilesUiEvent.OpenItem(item)) },
                             onShare = { onEvent(FilesUiEvent.ShareItem(item)) },
                             onRename = { onEvent(FilesUiEvent.OpenRenameDialog(item)) },
-                            onDelete = { onEvent(FilesUiEvent.DeleteItem(item)) },
+                            onDelete = { deleteCandidate = item },
                         )
                     }
                 }
             }
         }
+    }
+
+    deleteCandidate?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteCandidate = null },
+            title = { Text(stringResource(R.string.files_delete)) },
+            text = { Text("Delete ${target.displayName}? This cannot be undone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        deleteCandidate = null
+                        onEvent(FilesUiEvent.DeleteItem(target))
+                    },
+                ) {
+                    Text(stringResource(R.string.files_delete))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteCandidate = null }) {
+                    Text(stringResource(R.string.notebook_cancel))
+                }
+            },
+        )
+    }
+
+    state.datasetTarget?.let { dataset ->
+        val snippet = remember(dataset.relativePath) { datasetLoadSnippet(dataset.relativePath) }
+        AlertDialog(
+            onDismissRequest = { onEvent(FilesUiEvent.DismissDatasetDialog) },
+            title = { Text(dataset.displayName) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = dataset.relativePath,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = snippet,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(snippet))
+                        onEvent(FilesUiEvent.DismissDatasetDialog)
+                        scope.launch { snackbarHostState.showSnackbar(copiedMsg) }
+                    },
+                ) {
+                    Text(stringResource(R.string.dataset_copy_snippet))
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            onEvent(FilesUiEvent.DismissDatasetDialog)
+                            onEvent(FilesUiEvent.ShareItem(dataset))
+                        },
+                    ) {
+                        Text(stringResource(R.string.files_share))
+                    }
+                    TextButton(onClick = { onEvent(FilesUiEvent.DismissDatasetDialog) }) {
+                        Text(stringResource(R.string.notebook_cancel))
+                    }
+                }
+            },
+        )
     }
 
     if (state.showCreateDialog) {
@@ -227,7 +364,7 @@ private fun FilterRow(selected: WorkspaceFilter, onSelect: (WorkspaceFilter) -> 
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(WorkspaceFilter.entries) { filter ->
+        items(WorkspaceFilter.entries, key = { it.name }) { filter ->
             FilterChip(
                 selected = selected == filter,
                 onClick = { onSelect(filter) },

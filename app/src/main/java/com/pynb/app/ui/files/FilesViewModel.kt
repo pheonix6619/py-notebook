@@ -71,6 +71,7 @@ class FilesViewModel @Inject constructor(
             is FilesUiEvent.CreateNotebook -> performCreate(event.name)
             is FilesUiEvent.OpenRenameDialog -> _state.update { it.copy(renameTarget = event.item) }
             FilesUiEvent.DismissRenameDialog -> _state.update { it.copy(renameTarget = null) }
+            FilesUiEvent.DismissDatasetDialog -> _state.update { it.copy(datasetTarget = null) }
             is FilesUiEvent.RenameNotebook -> performRename(event.currentName, event.newName)
             is FilesUiEvent.DeleteItem -> performDelete(event.item)
             is FilesUiEvent.ShareItem -> performShare(event.item)
@@ -81,30 +82,13 @@ class FilesViewModel @Inject constructor(
     private fun bootstrapWorkspace() {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true, isBootingKernel = true, errorMessage = null) }
-            launch {
-                try {
-                    ensureKernelReady()
-                    val items = listWorkspaceItems()
-                    _state.update { current ->
-                        current.copy(
-                            isBootingKernel = false,
-                            allItems = items,
-                            visibleItems = filterItems(items, current.searchQuery, current.selectedFilter),
-                        )
-                    }
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    _state.update { it.copy(isBootingKernel = false) }
-                }
-            }
             try {
-                val items = listWorkspaceItems()
+                val initialItems = listWorkspaceItems()
                 _state.update { current ->
                     current.copy(
                         isLoading = false,
-                        allItems = items,
-                        visibleItems = filterItems(items, current.searchQuery, current.selectedFilter),
+                        allItems = initialItems,
+                        visibleItems = filterItems(initialItems, current.searchQuery, current.selectedFilter),
                     )
                 }
             } catch (cancel: CancellationException) {
@@ -116,6 +100,23 @@ class FilesViewModel @Inject constructor(
                         errorMessage = err.message ?: "Failed to load workspace",
                     )
                 }
+            }
+
+            try {
+                ensureKernelReady()
+                val refreshed = listWorkspaceItems()
+                _state.update { current ->
+                    current.copy(
+                        isBootingKernel = false,
+                        allItems = refreshed,
+                        visibleItems = filterItems(refreshed, current.searchQuery, current.selectedFilter),
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                _state.update { it.copy(isBootingKernel = false) }
+                _effects.send(FilesUiEffect.ShowMessage(err.message ?: "Python kernel failed to start"))
             }
         }
     }
@@ -142,10 +143,10 @@ class FilesViewModel @Inject constructor(
 
     private fun openItem(item: WorkspaceItem) {
         viewModelScope.launch {
-            if (item.category == WorkspaceCategory.NOTEBOOKS) {
-                _effects.send(FilesUiEffect.NavigateToNotebook(item.displayName))
-            } else {
-                performShare(item)
+            when (item.category) {
+                WorkspaceCategory.NOTEBOOKS -> _effects.send(FilesUiEffect.NavigateToNotebook(item.displayName))
+                WorkspaceCategory.DATA -> _state.update { it.copy(datasetTarget = item) }
+                WorkspaceCategory.OUTPUTS -> performShare(item)
             }
         }
     }
@@ -216,9 +217,11 @@ class FilesViewModel @Inject constructor(
             try {
                 val imported = importWorkspaceFile(displayName, bytes)
                 loadItems()
-                _effects.send(FilesUiEffect.ShowMessage("Imported ${imported.displayName}"))
                 if (imported.category == WorkspaceCategory.NOTEBOOKS) {
+                    _effects.send(FilesUiEffect.ShowMessage("Imported ${imported.displayName}"))
                     _effects.send(FilesUiEffect.NavigateToNotebook(imported.displayName))
+                } else {
+                    _effects.send(FilesUiEffect.ShowMessage("Added dataset to ${imported.relativePath}"))
                 }
             } catch (cancel: CancellationException) {
                 throw cancel

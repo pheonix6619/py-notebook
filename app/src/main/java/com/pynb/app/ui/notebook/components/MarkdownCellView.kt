@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Delete
@@ -25,6 +27,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +44,8 @@ fun MarkdownCellCard(
     onTapEdit: () -> Unit,
     onDoneEdit: () -> Unit,
     onSourceChange: (String) -> Unit,
+    onMoveUp: () -> Unit = {},
+    onMoveDown: () -> Unit = {},
     onToggleToCode: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -55,8 +62,14 @@ fun MarkdownCellCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
+                IconButton(onClick = onMoveUp) {
+                    Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move up")
+                }
+                IconButton(onClick = onMoveDown) {
+                    Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move down")
+                }
                 IconButton(onClick = onToggleToCode) {
-                    Icon(Icons.Outlined.Code, contentDescription = null)
+                    Icon(Icons.Outlined.Code, contentDescription = "Convert to code")
                 }
                 IconButton(onClick = if (isEditing) onDoneEdit else onTapEdit) {
                     Icon(
@@ -106,10 +119,29 @@ fun MarkdownCellCard(
 private fun MarkdownBody(raw: String) {
     val lines = raw.lines()
     var inMathBlock = false
+    var inCodeFence = false
     val mathBuffer = StringBuilder()
+    val codeBuffer = StringBuilder()
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
 
     lines.forEach { line ->
         val trimmed = line.trim()
+        if (trimmed.startsWith("```")) {
+            if (inCodeFence) {
+                CodeFenceSurface(codeBuffer.toString().trimEnd('\n'))
+                codeBuffer.clear()
+                inCodeFence = false
+            } else {
+                inCodeFence = true
+                codeBuffer.clear()
+            }
+            return@forEach
+        }
+        if (inCodeFence) {
+            codeBuffer.append(line).append('\n')
+            return@forEach
+        }
+
         if (trimmed.startsWith("$$")) {
             if (!inMathBlock) {
                 inMathBlock = true
@@ -125,6 +157,7 @@ private fun MarkdownBody(raw: String) {
                 val endPart = trimmed.removeSuffix("$$").trim()
                 if (endPart.isNotEmpty()) mathBuffer.append(" ").append(endPart)
                 MathBlockSurface(mathBuffer.toString().trim())
+                mathBuffer.clear()
                 inMathBlock = false
             }
             return@forEach
@@ -135,16 +168,16 @@ private fun MarkdownBody(raw: String) {
         }
         when {
             trimmed.startsWith("### ") -> Text(
-                trimmed.removePrefix("### "),
+                renderInlineMarkdown(trimmed.removePrefix("### "), codeBg),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
             trimmed.startsWith("## ") -> Text(
-                trimmed.removePrefix("## "),
+                renderInlineMarkdown(trimmed.removePrefix("## "), codeBg),
                 style = MaterialTheme.typography.titleLarge,
             )
             trimmed.startsWith("# ") -> Text(
-                trimmed.removePrefix("# "),
+                renderInlineMarkdown(trimmed.removePrefix("# "), codeBg),
                 style = MaterialTheme.typography.headlineMedium,
             )
             trimmed.startsWith("> ") -> Surface(
@@ -153,18 +186,96 @@ private fun MarkdownBody(raw: String) {
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    trimmed.removePrefix("> "),
+                    renderInlineMarkdown(trimmed.removePrefix("> "), codeBg),
                     style = MaterialTheme.typography.bodyMedium,
                     fontStyle = FontStyle.Italic,
                     modifier = Modifier.padding(10.dp),
                 )
             }
             trimmed.startsWith("- ") || trimmed.startsWith("* ") -> Text(
-                "• ${trimmed.drop(2)}",
+                renderInlineMarkdown("• ${trimmed.drop(2)}", codeBg),
                 style = MaterialTheme.typography.bodyMedium,
             )
-            trimmed.isNotEmpty() -> Text(trimmed, style = MaterialTheme.typography.bodyMedium)
+            trimmed.isNotEmpty() -> Text(
+                renderInlineMarkdown(trimmed, codeBg),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
+    }
+    if (inCodeFence && codeBuffer.isNotEmpty()) {
+        CodeFenceSurface(codeBuffer.toString().trimEnd('\n'))
+    }
+    if (inMathBlock && mathBuffer.isNotEmpty()) {
+        MathBlockSurface(mathBuffer.toString().trim())
+    }
+}
+
+private fun renderInlineMarkdown(text: String, codeBg: androidx.compose.ui.graphics.Color): AnnotatedString =
+    buildAnnotatedString {
+        var i = 0
+        while (i < text.length) {
+            when {
+                text[i] == '`' -> {
+                    val end = text.indexOf('`', i + 1)
+                    if (end > i) {
+                        val start = length
+                        append(text.substring(i + 1, end))
+                        addStyle(
+                            SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg),
+                            start,
+                            length,
+                        )
+                        i = end + 1
+                    } else {
+                        append(text[i])
+                        i++
+                    }
+                }
+                text.startsWith("**", i) -> {
+                    val end = text.indexOf("**", i + 2)
+                    if (end > i + 1) {
+                        val start = length
+                        append(text.substring(i + 2, end))
+                        addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, length)
+                        i = end + 2
+                    } else {
+                        append(text[i])
+                        i++
+                    }
+                }
+                text[i] == '*' -> {
+                    val end = text.indexOf('*', i + 1)
+                    if (end > i) {
+                        val start = length
+                        append(text.substring(i + 1, end))
+                        addStyle(SpanStyle(fontStyle = FontStyle.Italic), start, length)
+                        i = end + 1
+                    } else {
+                        append(text[i])
+                        i++
+                    }
+                }
+                else -> {
+                    append(text[i])
+                    i++
+                }
+            }
+        }
+    }
+
+@Composable
+private fun CodeFenceSurface(code: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = MaterialTheme.shapes.small,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = code,
+            fontFamily = FontFamily.Monospace,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        )
     }
 }
 
