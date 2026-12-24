@@ -30,6 +30,8 @@ import zipfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+from pynb_completion import complete_code_offline, invalidate_module_cache
+
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 WELCOME_IPYNB = ASSETS_DIR / "welcome.ipynb"
 
@@ -280,6 +282,7 @@ def _install_pure_wheel(raw_spec: str, target_dir: Path, visited: set[str] | Non
                 shutil.copyfileobj(src, dst)
 
     importlib.invalidate_caches()
+    invalidate_module_cache()
     logs.append(f"Successfully installed {norm}-{version}")
     return logs
 
@@ -360,6 +363,7 @@ def _run_pip_magic(arg_str: str) -> tuple[str, str]:
             if _uninstall_user_package(pkg, USER_PKGS_DIR):
                 removed.append(pkg)
         importlib.invalidate_caches()
+        invalidate_module_cache()
         if removed:
             return (
                 f"Removed from user_pkgs: {', '.join(removed)}. Restart the kernel to unload already-imported modules.\n",
@@ -726,48 +730,15 @@ class InProcessKernel:
                 self.busy = False
 
     def complete(self, code: str, cursor_offset: int) -> list[dict]:
-        prefix_text = code[: max(0, min(cursor_offset, len(code)))]
-        lines = prefix_text.splitlines() or [""]
-        if prefix_text.endswith("\n"):
-            line_no = len(lines) + 1
-            col_no = 0
-        else:
-            line_no = len(lines)
-            col_no = len(lines[-1])
-
         ns_snapshot = self.namespace.copy()
-        try:
-            import jedi  # type: ignore
-
-            script = jedi.Interpreter(code, namespaces=[ns_snapshot])
-            completions = script.complete(line_no, col_no)
-            out: list[dict] = []
-            seen: set[str] = set()
-            for comp in completions:
-                if comp.name.startswith("_") or comp.name in seen:
-                    continue
-                seen.add(comp.name)
-                out.append(
-                    {
-                        "name": comp.name,
-                        "type": comp.type or "name",
-                        "complete": comp.complete or "",
-                    }
-                )
-                if len(out) >= 12:
-                    break
-            return out
-        except Exception:
-            # Lightweight fallback against active namespace snapshot
-            match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\.?([A-Za-z0-9_]*)$", prefix_text)
-            if not match:
-                return []
-            head, tail = match.group(1), match.group(2)
-            if "." in match.group(0) and head in ns_snapshot:
-                candidates = [k for k in dir(ns_snapshot[head]) if not k.startswith("_") and k.startswith(tail)]
-                return [{"name": c, "type": "attr", "complete": c[len(tail) :]} for c in candidates[:12]]
-            candidates = [k for k in ns_snapshot if not k.startswith("_") and k.startswith(head)]
-            return [{"name": c, "type": "var", "complete": c[len(head) :]} for c in candidates[:12]]
+        return complete_code_offline(
+            code=code,
+            cursor_offset=cursor_offset,
+            ns_snapshot=ns_snapshot,
+            cwd=self.cwd,
+            user_pkgs_dir=USER_PKGS_DIR,
+            max_results=16,
+        )
 
     def diagnostics(self, code: str) -> list[dict]:
         interior_lines = _find_string_interior_lines(code)

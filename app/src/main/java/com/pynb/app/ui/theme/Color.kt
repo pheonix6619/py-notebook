@@ -23,6 +23,7 @@ data class PyNbCodeColors(
     val onRunningBanner: Color,
     val stderrContainer: Color,
     val onStderrContainer: Color,
+    val ghostText: Color,
 )
 
 val DarkCodeColors = PyNbCodeColors(
@@ -39,6 +40,7 @@ val DarkCodeColors = PyNbCodeColors(
     onRunningBanner = Color(0xFF6FFBBE),
     stderrContainer = Color(0xFF332614),
     onStderrContainer = Color(0xFFFFB874),
+    ghostText = Color(0xFF6B7785),
 )
 
 val LightCodeColors = PyNbCodeColors(
@@ -55,6 +57,7 @@ val LightCodeColors = PyNbCodeColors(
     onRunningBanner = Color(0xFF005236),
     stderrContainer = Color(0xFFFFF4E5),
     onStderrContainer = Color(0xFF7A4B00),
+    ghostText = Color(0xFF94A3B8),
 )
 
 val LocalPyNbCodeColors = staticCompositionLocalOf { DarkCodeColors }

@@ -80,8 +80,8 @@
     <string name="settings_wrap_lines_desc">Soft-wrap code cells at viewport width</string>
 
     <string name="settings_editor_kernel">Editor &amp; Kernel</string>
-    <string name="settings_jedi">Jedi live autocomplete</string>
-    <string name="settings_jedi_desc">Suggest live namespace attributes and methods offline</string>
+    <string name="settings_jedi">Offline autocomplete</string>
+    <string name="settings_jedi_desc">Suggest variables, builtins, packages, snippets &amp; ghost text offline</string>
     <string name="settings_diagnostics">Python AST diagnostics</string>
     <string name="settings_diagnostics_desc">Highlight syntax and indentation errors before running</string>
     <string name="settings_symbol_bar">Coding symbol bar</string>
@@ -103,4 +103,10 @@
     <string name="settings_ota_check">Check for updates</string>
     <string name="settings_ota_download">Download &amp; Install</string>
     <string name="settings_ota_install_ready">Install APK</string>
+
+    <string name="completion_tab_accept">⇥ Tab</string>
+    <string name="completion_accept_hint">Tab to accept</string>
+    <string name="completion_dismiss">Dismiss suggestions</string>
+    <string name="completion_count_offline">%1$d offline</string>
+    <string name="completion_double_enter_hint">2× Enter to run</string>
 </resources>

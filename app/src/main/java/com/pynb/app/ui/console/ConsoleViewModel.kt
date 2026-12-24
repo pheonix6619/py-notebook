@@ -3,6 +3,7 @@ package com.pynb.app.ui.console
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pynb.app.domain.model.AppSettings
+import com.pynb.app.domain.model.CompletionSuggestion
 import com.pynb.app.domain.model.ConsoleEntry
 import com.pynb.app.domain.usecase.CompleteCodeUseCase
 import com.pynb.app.domain.usecase.EnsureKernelReadyUseCase
@@ -11,6 +12,7 @@ import com.pynb.app.domain.usecase.InterruptKernelUseCase
 import com.pynb.app.domain.usecase.ObserveKernelRuntimeUseCase
 import com.pynb.app.domain.usecase.ObserveSettingsUseCase
 import com.pynb.app.domain.usecase.RestartKernelUseCase
+import com.pynb.app.ui.shared.applyCompletion
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -43,7 +45,6 @@ class ConsoleViewModel @Inject constructor(
     val effects = _effects.receiveAsFlow()
 
     private var completionJob: Job? = null
-    private var lastCursorOffset: Int = 0
 
     init {
         viewModelScope.launch {
@@ -72,23 +73,40 @@ class ConsoleViewModel @Inject constructor(
             }
             ConsoleUiEvent.RestartKernel -> performRestart()
             ConsoleUiEvent.ClearHistory -> _state.update { it.copy(entries = emptyList()) }
-            is ConsoleUiEvent.ApplyCompletion -> _state.update { current ->
-                val pos = lastCursorOffset.coerceIn(0, current.inputText.length)
-                val suffix = event.suggestion.insertSuffix
-                val updated = current.inputText.substring(0, pos) + suffix + current.inputText.substring(pos)
-                lastCursorOffset = pos + suffix.length
-                current.copy(
-                    inputText = updated,
-                    completions = emptyList(),
-                )
+            is ConsoleUiEvent.ApplyCompletion -> applyCompletionSuggestion(event.suggestion)
+            ConsoleUiEvent.AcceptTopCompletion -> {
+                val top = _state.value.completions.firstOrNull() ?: return
+                applyCompletionSuggestion(top)
             }
+            ConsoleUiEvent.DismissCompletions -> _state.update { it.copy(completions = emptyList()) }
             is ConsoleUiEvent.ZoomImage -> _state.update { it.copy(zoomedImage = event.image) }
         }
     }
 
+    private fun applyCompletionSuggestion(suggestion: CompletionSuggestion) {
+        val current = _state.value
+        val (updatedText, nextCursor) = applyCompletion(current.inputText, current.cursorOffset, suggestion)
+        completionJob?.cancel()
+        _state.update { state ->
+            state.copy(
+                inputText = updatedText,
+                cursorOffset = nextCursor,
+                completions = emptyList(),
+            )
+        }
+        val insertedText = suggestion.insertText.ifEmpty { suggestion.insertSuffix }
+        val shouldChain = insertedText.endsWith('.') || insertedText.endsWith(' ') || insertedText.endsWith('/')
+        if (shouldChain && observeSettings().value.jediAutocomplete) {
+            scheduleCompletions(updatedText, nextCursor)
+        }
+    }
+
     private fun handleInputChanged(text: String, cursorOffset: Int) {
-        lastCursorOffset = cursorOffset
-        _state.update { it.copy(inputText = text) }
+        _state.update { it.copy(inputText = text, cursorOffset = cursorOffset) }
+        scheduleCompletions(text, cursorOffset)
+    }
+
+    private fun scheduleCompletions(text: String, cursorOffset: Int) {
         completionJob?.cancel()
         val currentSettings: AppSettings = observeSettings().value
         if (!currentSettings.jediAutocomplete || text.isBlank()) {
@@ -96,10 +114,16 @@ class ConsoleViewModel @Inject constructor(
             return
         }
         completionJob = viewModelScope.launch {
-            delay(180L)
+            delay(90L)
             try {
                 val items = completeCode(text, cursorOffset)
-                _state.update { it.copy(completions = items) }
+                _state.update { current ->
+                    if (current.inputText == text && current.cursorOffset == cursorOffset) {
+                        current.copy(completions = items)
+                    } else {
+                        current
+                    }
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
@@ -112,8 +136,9 @@ class ConsoleViewModel @Inject constructor(
         val code = _state.value.inputText
         if (code.isBlank() || _state.value.isExecuting) return
 
+        completionJob?.cancel()
         viewModelScope.launch {
-            _state.update { it.copy(isExecuting = true, inputText = "", completions = emptyList()) }
+            _state.update { it.copy(isExecuting = true, inputText = "", cursorOffset = 0, completions = emptyList()) }
             try {
                 val outcome = executePythonCode(code)
                 val entry = ConsoleEntry(id = UUID.randomUUID().toString(), code = code, outcome = outcome)
@@ -127,6 +152,7 @@ class ConsoleViewModel @Inject constructor(
                     current.copy(
                         isExecuting = false,
                         inputText = if (current.inputText.isEmpty()) code else current.inputText,
+                        cursorOffset = if (current.inputText.isEmpty()) code.length else current.cursorOffset,
                     )
                 }
                 _effects.send(ConsoleUiEffect.ShowMessage(err.message ?: "Execution failed"))

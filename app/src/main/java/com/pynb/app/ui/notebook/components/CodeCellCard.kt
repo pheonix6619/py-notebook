@@ -1,5 +1,6 @@
 package com.pynb.app.ui.notebook.components
 
+import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,8 +12,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -40,6 +41,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
@@ -53,8 +62,13 @@ import com.pynb.app.R
 import com.pynb.app.domain.model.CellOutput
 import com.pynb.app.domain.model.CodeDiagnostic
 import com.pynb.app.domain.model.CodeFontScale
+import com.pynb.app.domain.model.CompletionSuggestion
 import com.pynb.app.domain.model.NotebookCell
 import com.pynb.app.ui.shared.CellOutputsView
+import com.pynb.app.ui.shared.EnterTapState
+import com.pynb.app.ui.shared.GhostTextVisualTransformation
+import com.pynb.app.ui.shared.evaluateDoubleEnter
+import com.pynb.app.ui.shared.inlineGhostText
 import com.pynb.app.ui.theme.LocalPyNbCodeColors
 
 @Composable
@@ -67,9 +81,13 @@ fun CodeCellCard(
     fontScale: CodeFontScale,
     wrapLines: Boolean,
     diagnostics: List<CodeDiagnostic>,
+    completions: List<CompletionSuggestion>,
     onTapCell: () -> Unit,
     onRunOrStop: () -> Unit,
+    onDoubleEnterRun: () -> Unit,
     onSourceChange: (String, Int) -> Unit,
+    onAcceptTopCompletion: () -> Unit,
+    onDismissCompletions: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onToggleType: () -> Unit,
@@ -93,10 +111,46 @@ fun CodeCellCard(
         border = border,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
+        val editorTfv = if (isEditing) {
+            remember(cell.id) { mutableStateOf(TextFieldValue(cell.source, TextRange(cell.source.length))) }
+        } else {
+            null
+        }
+        val enterTapState = if (isEditing) {
+            remember(cell.id) { mutableStateOf(EnterTapState()) }
+        } else {
+            null
+        }
+        if (editorTfv != null && enterTapState != null) {
+            LaunchedEffect(cell.source, activeCursorOffset) {
+                if (editorTfv.value.text != cell.source) {
+                    val targetPos = activeCursorOffset.coerceIn(0, cell.source.length)
+                    editorTfv.value = TextFieldValue(cell.source, TextRange(targetPos))
+                    enterTapState.value = EnterTapState()
+                }
+            }
+        }
+        val ghostText = if (editorTfv != null) {
+            val currentTfv = editorTfv.value
+            remember(currentTfv.text, currentTfv.selection, completions) {
+                if (currentTfv.selection.collapsed) {
+                    inlineGhostText(currentTfv.text, currentTfv.selection.start, completions)
+                } else {
+                    ""
+                }
+            }
+        } else {
+            ""
+        }
+        val hasHeaderGhost = isEditing && ghostText.isNotEmpty()
+
         Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CellHeaderRow(
                 cell = cell,
                 isRunning = isRunning,
+                isEditing = isEditing,
+                ghostSuggestionName = if (hasHeaderGhost) completions.firstOrNull()?.name else null,
+                onAcceptGhost = onAcceptTopCompletion,
                 onRunOrStop = onRunOrStop,
                 onMoveUp = onMoveUp,
                 onMoveDown = onMoveDown,
@@ -133,22 +187,39 @@ fun CodeCellCard(
                             .padding(horizontal = 8.dp, vertical = 10.dp),
                     )
                     Box(modifier = Modifier.weight(1f).then(scrollMod).padding(10.dp)) {
-                        if (isEditing) {
-                            var tfv by remember(cell.id) {
-                                mutableStateOf(TextFieldValue(cell.source, TextRange(cell.source.length)))
-                            }
-                            LaunchedEffect(cell.source, activeCursorOffset) {
-                                if (tfv.text != cell.source) {
-                                    val targetPos = activeCursorOffset.coerceIn(0, cell.source.length)
-                                    tfv = TextFieldValue(cell.source, TextRange(targetPos))
-                                }
+                        if (editorTfv != null && enterTapState != null) {
+                            val currentTfv = editorTfv.value
+                            val visualTransformation = remember(currentTfv.selection.start, ghostText, codeColors) {
+                                GhostTextVisualTransformation(
+                                    cursorOffset = currentTfv.selection.start,
+                                    ghostText = ghostText,
+                                    ghostColor = codeColors.ghostText,
+                                    codeColors = codeColors,
+                                )
                             }
                             BasicTextField(
-                                value = tfv,
+                                value = currentTfv,
                                 onValueChange = { updated ->
-                                    tfv = updated
-                                    onSourceChange(updated.text, updated.selection.start)
+                                    val outcome = evaluateDoubleEnter(
+                                        previousText = editorTfv.value.text,
+                                        newText = updated.text,
+                                        newCursor = updated.selection.start,
+                                        enterState = enterTapState.value,
+                                        nowMs = SystemClock.uptimeMillis(),
+                                    )
+                                    enterTapState.value = outcome.nextEnterState
+                                    val nextTfv = if (outcome.shouldRun || outcome.text != updated.text) {
+                                        TextFieldValue(outcome.text, TextRange(outcome.cursorOffset))
+                                    } else {
+                                        updated
+                                    }
+                                    editorTfv.value = nextTfv
+                                    onSourceChange(nextTfv.text, nextTfv.selection.start)
+                                    if (outcome.shouldRun && !isRunning) {
+                                        onDoubleEnterRun()
+                                    }
                                 },
+                                visualTransformation = visualTransformation,
                                 keyboardOptions = KeyboardOptions(
                                     autoCorrectEnabled = false,
                                     capitalization = KeyboardCapitalization.None,
@@ -161,7 +232,26 @@ fun CodeCellCard(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 ),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when {
+                                            keyEvent.key == Key.Tab &&
+                                                completions.isNotEmpty() &&
+                                                !keyEvent.isShiftPressed &&
+                                                !keyEvent.isCtrlPressed &&
+                                                !keyEvent.isAltPressed -> {
+                                                onAcceptTopCompletion()
+                                                true
+                                            }
+                                            keyEvent.key == Key.Escape && completions.isNotEmpty() -> {
+                                                onDismissCompletions()
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    },
                             )
                         } else {
                             val highlighted = remember(cell.source, codeColors) {
@@ -204,6 +294,9 @@ fun CodeCellCard(
 private fun CellHeaderRow(
     cell: NotebookCell,
     isRunning: Boolean,
+    isEditing: Boolean,
+    ghostSuggestionName: String?,
+    onAcceptGhost: () -> Unit,
     onRunOrStop: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
@@ -221,6 +314,30 @@ private fun CellHeaderRow(
             color = if (isRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
         )
+        if (isEditing && ghostSuggestionName != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .clickable(onClick = onAcceptGhost)
+                    .padding(end = 4.dp),
+            ) {
+                Text(
+                    text = "⇥ $ghostSuggestionName",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        } else if (isEditing) {
+            Text(
+                text = stringResource(R.string.completion_double_enter_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(end = 4.dp),
+            )
+        }
         IconButton(onClick = onRunOrStop) {
             Icon(
                 imageVector = if (isRunning) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,

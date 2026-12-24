@@ -64,7 +64,9 @@ import com.pynb.app.domain.model.CellType
 import com.pynb.app.ui.notebook.components.CodeCellCard
 import com.pynb.app.ui.notebook.components.MarkdownCellCard
 import com.pynb.app.ui.notebook.components.PythonSymbolBar
+import com.pynb.app.ui.shared.CompletionPopup
 import com.pynb.app.ui.shared.PlotZoomDialog
+import com.pynb.app.ui.shared.inlineGhostText
 import com.pynb.app.ui.shared.readUriBytesWithName
 import com.pynb.app.ui.shared.shareWorkspaceFile
 import kotlinx.coroutines.launch
@@ -279,14 +281,18 @@ private fun NotebookScreen(
                                 fontScale = state.settings.codeFontScale,
                                 wrapLines = state.settings.wrapLongLines,
                                 diagnostics = state.diagnosticsByCell[cell.id].orEmpty(),
+                                completions = if (state.editingCellId == cell.id) state.completions else emptyList(),
                                 onTapCell = { onEvent(NotebookUiEvent.FocusCell(cell.id, enterEdit = true)) },
                                 onRunOrStop = {
                                     if (state.runningCellId == cell.id) onEvent(NotebookUiEvent.InterruptExecution)
                                     else onEvent(NotebookUiEvent.RunCell(cell.id))
                                 },
+                                onDoubleEnterRun = { onEvent(NotebookUiEvent.RunCell(cell.id)) },
                                 onSourceChange = { src, cursor ->
                                     onEvent(NotebookUiEvent.UpdateCellSource(cell.id, src, cursor))
                                 },
+                                onAcceptTopCompletion = { onEvent(NotebookUiEvent.AcceptTopCompletion) },
+                                onDismissCompletions = { onEvent(NotebookUiEvent.DismissCompletions) },
                                 onMoveUp = { onEvent(NotebookUiEvent.MoveCell(cell.id, -1)) },
                                 onMoveDown = { onEvent(NotebookUiEvent.MoveCell(cell.id, 1)) },
                                 onToggleType = { onEvent(NotebookUiEvent.ToggleCellType(cell.id)) },
@@ -314,19 +320,30 @@ private fun NotebookScreen(
                 }
             }
 
-            if (isEditingCodeCell && editingCell != null && (state.settings.codingSymbolBar || state.completions.isNotEmpty())) {
+            if (isEditingCodeCell && editingCell != null) {
                 val targetCellId = editingCell.id
-                PythonSymbolBar(
-                    isRunning = isRunning,
-                    completions = state.completions,
-                    showSymbolKeys = state.settings.codingSymbolBar,
-                    onRunOrStop = {
-                        if (isRunning) onEvent(NotebookUiEvent.InterruptExecution)
-                        else onEvent(NotebookUiEvent.RunCell(targetCellId))
-                    },
-                    onInsertSymbol = { text, back -> onEvent(NotebookUiEvent.InsertSymbol(text, back)) },
-                    onApplyCompletion = { suggestion -> onEvent(NotebookUiEvent.ApplyCompletion(suggestion)) },
-                )
+                if (state.completions.isNotEmpty()) {
+                    val hasGhost = inlineGhostText(editingCell.source, state.activeCursorOffset, state.completions).isNotEmpty()
+                    CompletionPopup(
+                        completions = state.completions,
+                        hasGhostText = hasGhost,
+                        isCompact = isCompactLandscape,
+                        onApply = { suggestion -> onEvent(NotebookUiEvent.ApplyCompletion(suggestion)) },
+                        onDismiss = { onEvent(NotebookUiEvent.DismissCompletions) },
+                    )
+                }
+                if (state.settings.codingSymbolBar) {
+                    PythonSymbolBar(
+                        isRunning = isRunning,
+                        hasCompletions = state.completions.isNotEmpty(),
+                        onRunOrStop = {
+                            if (isRunning) onEvent(NotebookUiEvent.InterruptExecution)
+                            else onEvent(NotebookUiEvent.RunCell(targetCellId))
+                        },
+                        onAcceptTopCompletion = { onEvent(NotebookUiEvent.AcceptTopCompletion) },
+                        onInsertSymbol = { text, back -> onEvent(NotebookUiEvent.InsertSymbol(text, back)) },
+                    )
+                }
             }
         }
     }

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.pynb.app.domain.model.CellOutput
 import com.pynb.app.domain.model.CellType
+import com.pynb.app.domain.model.CompletionSuggestion
 import com.pynb.app.domain.model.NotebookCell
 import com.pynb.app.domain.model.NotebookDocument
 import com.pynb.app.domain.usecase.CheckCodeDiagnosticsUseCase
@@ -19,6 +20,7 @@ import com.pynb.app.domain.usecase.ObserveSettingsUseCase
 import com.pynb.app.domain.usecase.ResolveShareFileUseCase
 import com.pynb.app.domain.usecase.RestartKernelUseCase
 import com.pynb.app.domain.usecase.SaveNotebookUseCase
+import com.pynb.app.ui.shared.applyCompletion
 import com.pynb.app.ui.shared.datasetLoadSnippet
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -103,17 +105,37 @@ class NotebookViewModel @Inject constructor(
                 _state.update { it.copy(showUnsavedExitDialog = false) }
                 _effects.send(NotebookUiEffect.NavigateBack)
             }
-            is NotebookUiEvent.FocusCell -> _state.update { current ->
-                current.copy(
-                    activeCellId = event.cellId,
-                    editingCellId = if (event.enterEdit) event.cellId else current.editingCellId,
-                    completions = if (event.cellId != current.editingCellId) emptyList() else current.completions,
-                )
+            is NotebookUiEvent.FocusCell -> {
+                if (event.cellId != _state.value.editingCellId) {
+                    assistJob?.cancel()
+                }
+                _state.update { current ->
+                    val switchingEditCell = event.enterEdit && event.cellId != current.editingCellId
+                    val focusedCursorOffset = if (switchingEditCell) {
+                        current.cells.firstOrNull { it.id == event.cellId }?.source?.length ?: 0
+                    } else {
+                        current.activeCursorOffset
+                    }
+                    current.copy(
+                        activeCellId = event.cellId,
+                        editingCellId = if (event.enterEdit) event.cellId else current.editingCellId,
+                        activeCursorOffset = focusedCursorOffset,
+                        completions = if (event.cellId != current.editingCellId) emptyList() else current.completions,
+                    )
+                }
             }
-            NotebookUiEvent.ExitEditMode -> _state.update { it.copy(editingCellId = null, completions = emptyList()) }
+            NotebookUiEvent.ExitEditMode -> {
+                assistJob?.cancel()
+                _state.update { it.copy(editingCellId = null, completions = emptyList()) }
+            }
             is NotebookUiEvent.UpdateCellSource -> updateSource(event.cellId, event.source, event.cursorOffset)
             is NotebookUiEvent.InsertSymbol -> insertTextAtCursor(event.insertText, event.cursorBackOffset)
-            is NotebookUiEvent.ApplyCompletion -> insertTextAtCursor(event.suggestion.insertSuffix, 0)
+            is NotebookUiEvent.ApplyCompletion -> applyCompletionSuggestion(event.suggestion)
+            NotebookUiEvent.AcceptTopCompletion -> {
+                val top = _state.value.completions.firstOrNull() ?: return
+                applyCompletionSuggestion(top)
+            }
+            NotebookUiEvent.DismissCompletions -> _state.update { it.copy(completions = emptyList()) }
             is NotebookUiEvent.RunCell -> launchRun(listOf(event.cellId))
             NotebookUiEvent.RunAllCells -> launchRun(
                 _state.value.cells.filter { it.type == CellType.CODE }.map { it.id },
@@ -193,7 +215,9 @@ class NotebookViewModel @Inject constructor(
     }
 
     private fun updateSource(cellId: String, source: String, cursorOffset: Int) {
-        val prevText = _state.value.cells.firstOrNull { it.id == cellId }?.source
+        val currentState = _state.value
+        val prevText = currentState.cells.firstOrNull { it.id == cellId }?.source
+        val prevCursor = currentState.activeCursorOffset
         val textChanged = prevText != source
         _state.update { current ->
             current.copy(
@@ -203,15 +227,25 @@ class NotebookViewModel @Inject constructor(
                     current.cells
                 },
                 activeCursorOffset = cursorOffset,
+                completions = if (!textChanged && cursorOffset != prevCursor) emptyList() else current.completions,
                 hasUnsavedChanges = current.hasUnsavedChanges || textChanged,
             )
         }
-        if (!textChanged) return
+        if (!textChanged) {
+            if (cursorOffset != prevCursor) {
+                assistJob?.cancel()
+            }
+            return
+        }
+        scheduleAssist(cellId, source, cursorOffset)
+    }
+
+    private fun scheduleAssist(cellId: String, source: String, cursorOffset: Int) {
         assistJob?.cancel()
         val settings = _state.value.settings
         if (!settings.jediAutocomplete && !settings.astDiagnostics) return
         assistJob = viewModelScope.launch {
-            delay(220L)
+            delay(90L)
             try {
                 val completions = if (settings.jediAutocomplete && source.isNotBlank()) {
                     completeCode(source, cursorOffset)
@@ -224,9 +258,15 @@ class NotebookViewModel @Inject constructor(
                     emptyList()
                 }
                 _state.update { current ->
+                    val stillSameTarget = current.editingCellId == cellId && current.activeCursorOffset == cursorOffset
+                    val cellStillExists = current.cells.any { it.id == cellId }
                     current.copy(
-                        completions = completions,
-                        diagnosticsByCell = current.diagnosticsByCell + (cellId to diagnostics),
+                        completions = if (stillSameTarget) completions else current.completions,
+                        diagnosticsByCell = if (cellStillExists) {
+                            current.diagnosticsByCell + (cellId to diagnostics)
+                        } else {
+                            current.diagnosticsByCell - cellId
+                        },
                     )
                 }
             } catch (cancel: CancellationException) {
@@ -247,8 +287,31 @@ class NotebookViewModel @Inject constructor(
         updateSource(targetId, updatedText, nextCursor)
     }
 
+    private fun applyCompletionSuggestion(suggestion: CompletionSuggestion) {
+        val current = _state.value
+        val targetId = current.editingCellId ?: current.activeCellId ?: return
+        val cell = current.cells.firstOrNull { it.id == targetId } ?: return
+        val (updatedText, nextCursor) = applyCompletion(cell.source, current.activeCursorOffset, suggestion)
+        assistJob?.cancel()
+        _state.update { state ->
+            state.copy(
+                cells = state.cells.map { if (it.id == targetId) it.copy(source = updatedText) else it },
+                activeCursorOffset = nextCursor,
+                completions = emptyList(),
+                hasUnsavedChanges = state.hasUnsavedChanges || updatedText != cell.source,
+            )
+        }
+        val insertedText = suggestion.insertText.ifEmpty { suggestion.insertSuffix }
+        val shouldChain = insertedText.endsWith('.') || insertedText.endsWith(' ') || insertedText.endsWith('/')
+        if (shouldChain && current.settings.jediAutocomplete) {
+            scheduleAssist(targetId, updatedText, nextCursor)
+        }
+    }
+
     private fun launchRun(targetCellIds: List<String>) {
         if (targetCellIds.isEmpty() || activeRunJob?.isActive == true) return
+        assistJob?.cancel()
+        _state.update { it.copy(completions = emptyList()) }
         activeRunJob = viewModelScope.launch {
             val startedMs = System.currentTimeMillis()
             startTelemetryTimer(startedMs)
@@ -392,6 +455,9 @@ class NotebookViewModel @Inject constructor(
     }
 
     private fun deleteCell(cellId: String) {
+        if (_state.value.editingCellId == cellId) {
+            assistJob?.cancel()
+        }
         _state.update { current ->
             val updated = current.cells.filterNot { it.id == cellId }
             current.copy(

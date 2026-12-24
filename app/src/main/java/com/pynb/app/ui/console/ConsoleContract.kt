@@ -7,7 +7,8 @@ import com.pynb.app.domain.model.KernelRuntimeInfo
 
 data class ConsoleUiState(
     val inputText: String = "",
-    val multiLineMode: Boolean = false,
+    val cursorOffset: Int = 0,
+    val multiLineMode: Boolean = true,
     val isExecuting: Boolean = false,
     val entries: List<ConsoleEntry> = emptyList(),
     val completions: List<CompletionSuggestion> = emptyList(),
@@ -23,6 +24,8 @@ sealed interface ConsoleUiEvent {
     data object RestartKernel : ConsoleUiEvent
     data object ClearHistory : ConsoleUiEvent
     data class ApplyCompletion(val suggestion: CompletionSuggestion) : ConsoleUiEvent
+    data object AcceptTopCompletion : ConsoleUiEvent
+    data object DismissCompletions : ConsoleUiEvent
     data class ZoomImage(val image: CellOutput.ImageOutput?) : ConsoleUiEvent
 }
 

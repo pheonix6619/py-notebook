@@ -88,6 +88,14 @@ data class CompletionSuggestion(
     val name: String,
     val kind: String,
     val insertSuffix: String,
+    val insertText: String = "",
+    val detail: String = "",
+    val doc: String = "",
+    val matchIndices: List<Int> = emptyList(),
+    val replaceStartOffset: Int? = null,
+    val replaceEndOffset: Int? = null,
+    val cursorBackOffset: Int = 0,
+    val isSnippet: Boolean = false,
 )
 
 data class CodeDiagnostic(

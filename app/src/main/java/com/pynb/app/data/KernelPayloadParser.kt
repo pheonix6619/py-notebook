@@ -83,11 +83,37 @@ object KernelPayloadParser {
         return buildList {
             for (index in 0 until arr.length()) {
                 val obj = arr.optJSONObject(index) ?: continue
+                val indicesArr = obj.optJSONArray("match_indices")
+                val matchIndices = buildList {
+                    if (indicesArr != null) {
+                        for (i in 0 until indicesArr.length()) {
+                            add(indicesArr.optInt(i))
+                        }
+                    }
+                }
+                val replaceStart = if (obj.has("replace_start") && !obj.isNull("replace_start")) {
+                    obj.optInt("replace_start")
+                } else {
+                    null
+                }
+                val replaceEnd = if (obj.has("replace_end") && !obj.isNull("replace_end")) {
+                    obj.optInt("replace_end")
+                } else {
+                    null
+                }
                 add(
                     CompletionSuggestion(
                         name = obj.optString("name"),
                         kind = obj.optString("type", "name"),
                         insertSuffix = obj.optString("complete"),
+                        insertText = obj.optString("insert_text"),
+                        detail = obj.optString("detail"),
+                        doc = obj.optString("doc"),
+                        matchIndices = matchIndices,
+                        replaceStartOffset = replaceStart,
+                        replaceEndOffset = replaceEnd,
+                        cursorBackOffset = obj.optInt("cursor_back", 0),
+                        isSnippet = obj.optBoolean("is_snippet", false),
                     ),
                 )
             }

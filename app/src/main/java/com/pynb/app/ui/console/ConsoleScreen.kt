@@ -1,6 +1,7 @@
 package com.pynb.app.ui.console
 
 import android.content.res.Configuration
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,10 +15,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -36,7 +35,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -48,9 +46,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -64,7 +71,12 @@ import com.pynb.app.R
 import com.pynb.app.domain.model.CellOutput
 import com.pynb.app.domain.model.ConsoleEntry
 import com.pynb.app.ui.shared.CellOutputsView
+import com.pynb.app.ui.shared.CompletionPopup
+import com.pynb.app.ui.shared.EnterTapState
+import com.pynb.app.ui.shared.GhostTextVisualTransformation
 import com.pynb.app.ui.shared.PlotZoomDialog
+import com.pynb.app.ui.shared.evaluateDoubleEnter
+import com.pynb.app.ui.shared.inlineGhostText
 import com.pynb.app.ui.theme.LocalPyNbCodeColors
 
 @Composable
@@ -91,13 +103,17 @@ private fun ConsoleScreen(
     onEvent: (ConsoleUiEvent) -> Unit,
 ) {
     val listState = rememberLazyListState()
+    val codeColors = LocalPyNbCodeColors.current
     val config = LocalConfiguration.current
     val isCompactLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE || config.screenHeightDp < 500
     var tfv by remember { mutableStateOf(TextFieldValue(state.inputText, TextRange(state.inputText.length))) }
+    var enterState by remember { mutableStateOf(EnterTapState()) }
 
-    LaunchedEffect(state.inputText) {
+    LaunchedEffect(state.inputText, state.cursorOffset) {
         if (tfv.text != state.inputText) {
-            tfv = TextFieldValue(state.inputText, TextRange(state.inputText.length))
+            val targetPos = state.cursorOffset.coerceIn(0, state.inputText.length)
+            tfv = TextFieldValue(state.inputText, TextRange(targetPos))
+            enterState = EnterTapState()
         }
     }
     LaunchedEffect(state.entries.size) {
@@ -170,18 +186,29 @@ private fun ConsoleScreen(
                 }
             }
 
-            if (state.completions.isNotEmpty()) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(state.completions, key = { it.name }) { suggestion ->
-                        SuggestionChip(
-                            onClick = { onEvent(ConsoleUiEvent.ApplyCompletion(suggestion)) },
-                            label = { Text(suggestion.name, style = MaterialTheme.typography.labelMedium) },
-                        )
-                    }
+            val ghostText = remember(tfv.text, tfv.selection, state.completions) {
+                if (tfv.selection.collapsed) {
+                    inlineGhostText(tfv.text, tfv.selection.start, state.completions)
+                } else {
+                    ""
                 }
+            }
+            if (state.completions.isNotEmpty()) {
+                CompletionPopup(
+                    completions = state.completions,
+                    hasGhostText = ghostText.isNotEmpty(),
+                    isCompact = isCompactLandscape,
+                    onApply = { suggestion -> onEvent(ConsoleUiEvent.ApplyCompletion(suggestion)) },
+                    onDismiss = { onEvent(ConsoleUiEvent.DismissCompletions) },
+                )
+            }
+            val visualTransformation = remember(tfv.selection.start, ghostText, codeColors) {
+                GhostTextVisualTransformation(
+                    cursorOffset = tfv.selection.start,
+                    ghostText = ghostText,
+                    ghostColor = codeColors.ghostText,
+                    codeColors = codeColors,
+                )
             }
 
             Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -203,20 +230,58 @@ private fun ConsoleScreen(
                     OutlinedTextField(
                         value = tfv,
                         onValueChange = { updated ->
-                            tfv = updated
-                            onEvent(ConsoleUiEvent.InputChanged(updated.text, updated.selection.start))
+                            val outcome = evaluateDoubleEnter(
+                                previousText = tfv.text,
+                                newText = updated.text,
+                                newCursor = updated.selection.start,
+                                enterState = enterState,
+                                nowMs = SystemClock.uptimeMillis(),
+                            )
+                            enterState = outcome.nextEnterState
+                            tfv = if (outcome.shouldRun || outcome.text != updated.text) {
+                                TextFieldValue(outcome.text, TextRange(outcome.cursorOffset))
+                            } else {
+                                updated
+                            }
+                            onEvent(ConsoleUiEvent.InputChanged(tfv.text, tfv.selection.start))
+                            if (outcome.shouldRun && !state.isExecuting) {
+                                onEvent(ConsoleUiEvent.SubmitInput)
+                            }
                         },
+                        visualTransformation = visualTransformation,
+                        textStyle = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
                         placeholder = { Text(stringResource(R.string.console_input_hint)) },
-                        singleLine = !state.multiLineMode,
-                        maxLines = if (state.multiLineMode) (if (isCompactLandscape) 3 else 6) else 1,
+                        singleLine = false,
+                        maxLines = if (state.multiLineMode) (if (isCompactLandscape) 3 else 6) else 2,
                         keyboardOptions = KeyboardOptions(
                             autoCorrectEnabled = false,
                             capitalization = KeyboardCapitalization.None,
                             keyboardType = KeyboardType.Ascii,
-                            imeAction = if (state.multiLineMode) ImeAction.Default else ImeAction.Send,
+                            imeAction = ImeAction.Default,
                         ),
-                        keyboardActions = KeyboardActions(onSend = { onEvent(ConsoleUiEvent.SubmitInput) }),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when {
+                                    keyEvent.key == Key.Tab &&
+                                        state.completions.isNotEmpty() &&
+                                        !keyEvent.isShiftPressed &&
+                                        !keyEvent.isCtrlPressed &&
+                                        !keyEvent.isAltPressed -> {
+                                        onEvent(ConsoleUiEvent.AcceptTopCompletion)
+                                        true
+                                    }
+                                    keyEvent.key == Key.Escape && state.completions.isNotEmpty() -> {
+                                        onEvent(ConsoleUiEvent.DismissCompletions)
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
                     )
                     Spacer(Modifier.width(8.dp))
                     FilledIconButton(

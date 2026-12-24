@@ -46,6 +46,8 @@ sealed interface NotebookUiEvent {
     data class UpdateCellSource(val cellId: String, val source: String, val cursorOffset: Int) : NotebookUiEvent
     data class InsertSymbol(val insertText: String, val cursorBackOffset: Int = 0) : NotebookUiEvent
     data class ApplyCompletion(val suggestion: CompletionSuggestion) : NotebookUiEvent
+    data object AcceptTopCompletion : NotebookUiEvent
+    data object DismissCompletions : NotebookUiEvent
     data class RunCell(val cellId: String) : NotebookUiEvent
     data object RunAllCells : NotebookUiEvent
     data object InterruptExecution : NotebookUiEvent
