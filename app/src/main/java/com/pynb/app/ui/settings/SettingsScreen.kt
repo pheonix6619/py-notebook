@@ -1,5 +1,9 @@
 package com.pynb.app.ui.settings
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -55,26 +60,88 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.pynb.app.R
 import com.pynb.app.domain.model.AccentPalette
 import com.pynb.app.domain.model.CodeFontScale
 import com.pynb.app.domain.model.ThemeMode
 import com.pynb.app.ui.shared.NamePromptDialog
+import com.pynb.app.ui.shared.canInstallUpdatePackages
+import com.pynb.app.ui.shared.findActivity
 import com.pynb.app.ui.shared.launchApkInstaller
+import com.pynb.app.ui.shared.openAppNotificationSettings
+import com.pynb.app.ui.shared.openInstallUnknownAppsSettings
 import com.pynb.app.ui.theme.onSwatchColor
 import com.pynb.app.ui.theme.swatchColor
+import com.pynb.app.ui.update.InstallUpdatePermissionDialog
+import com.pynb.app.ui.update.UpdateAvailableDialog
+import com.pynb.app.ui.update.isNotificationPermissionGranted
 
 @Composable
 fun SettingsRoute(viewModel: SettingsViewModel = hiltViewModel()) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        viewModel.onEvent(SettingsUiEvent.NotificationPermissionResult(granted))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        fun sync() {
+            viewModel.onEvent(
+                SettingsUiEvent.SyncUpdatePermissions(
+                    notificationsGranted = isNotificationPermissionGranted(context),
+                    installGranted = canInstallUpdatePackages(context),
+                ),
+            )
+        }
+        sync()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) sync()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.effects.collect { effect ->
             when (effect) {
+                is SettingsUiEffect.RequestNotificationPermission -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val activity = context.findActivity()
+                        val shouldShowRationale = activity != null &&
+                            ActivityCompat.shouldShowRequestPermissionRationale(
+                                activity,
+                                Manifest.permission.POST_NOTIFICATIONS,
+                            )
+                        if (activity == null || (effect.wasAlreadyPrompted && !shouldShowRationale)) {
+                            openAppNotificationSettings(context)
+                            snackbarHostState.showSnackbar(
+                                context.getString(R.string.settings_ota_perm_notifications_hint),
+                            )
+                        } else {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    } else {
+                        openAppNotificationSettings(context)
+                        snackbarHostState.showSnackbar(
+                            context.getString(R.string.settings_ota_perm_notifications_hint),
+                        )
+                    }
+                }
+                SettingsUiEffect.OpenInstallPermissionSettings -> {
+                    openInstallUnknownAppsSettings(context)
+                    snackbarHostState.showSnackbar(context.getString(R.string.ota_perm_install_snack))
+                }
                 is SettingsUiEffect.InstallApk -> {
                     val msg = launchApkInstaller(context, effect.apkAbsolutePath)
                     if (msg != null) snackbarHostState.showSnackbar(msg)
@@ -247,10 +314,17 @@ private fun SettingsScreen(
                     installedVersion = state.installedAppVersion,
                     sourceUrl = settings.otaSourceUrl,
                     autoCheck = settings.autoCheckOta,
+                    notificationsEnabled = settings.otaNotificationsEnabled,
+                    notificationPermissionGranted = state.notificationPermissionGranted,
+                    installPermissionGranted = state.installPermissionGranted,
                     otaStatus = state.otaStatus,
                     onSourceChange = { onEvent(SettingsUiEvent.SetOtaSource(it)) },
                     onAutoCheckChange = { onEvent(SettingsUiEvent.SetAutoCheckOta(it)) },
+                    onNotificationsEnabledChange = { onEvent(SettingsUiEvent.SetOtaNotificationsEnabled(it)) },
+                    onRequestNotificationPermission = { onEvent(SettingsUiEvent.RequestNotificationPermission) },
+                    onRequestInstallPermission = { onEvent(SettingsUiEvent.RequestInstallPermission) },
                     onCheckClick = { onEvent(SettingsUiEvent.CheckOtaUpdate) },
+                    onDetailsClick = { onEvent(SettingsUiEvent.OpenUpdateDetailsDialog) },
                     onDownloadClick = { rel -> onEvent(SettingsUiEvent.DownloadOtaUpdate(rel)) },
                     onInstallClick = { path -> onEvent(SettingsUiEvent.InstallReadyApk(path)) },
                 )
@@ -258,15 +332,38 @@ private fun SettingsScreen(
         }
     }
 
-    if (state.showPipDialog) {
-        NamePromptDialog(
-            title = stringResource(R.string.settings_pip_title),
-            initialValue = "",
-            hint = stringResource(R.string.settings_pip_hint),
-            confirmLabel = stringResource(R.string.settings_pip_install),
-            onDismiss = { onEvent(SettingsUiEvent.DismissPipDialog) },
-            onConfirm = { onEvent(SettingsUiEvent.InstallPurePackage(it)) },
-        )
+    val pendingInstallRelease = state.pendingInstallPermissionRelease
+    when {
+        pendingInstallRelease != null -> {
+            InstallUpdatePermissionDialog(
+                onOpenSettings = { onEvent(SettingsUiEvent.ConfirmOpenInstallPermissionSettings) },
+                onDownloadAnyway = {
+                    onEvent(SettingsUiEvent.DownloadAnywayWithoutInstallPermission(pendingInstallRelease))
+                },
+                onDismiss = { onEvent(SettingsUiEvent.DismissInstallPermissionDialog) },
+            )
+        }
+        state.showUpdateDetailsDialog -> {
+            UpdateAvailableDialog(
+                installedVersion = state.installedAppVersion,
+                otaStatus = state.otaStatus,
+                onDownloadClick = { rel -> onEvent(SettingsUiEvent.DownloadOtaUpdate(rel)) },
+                onInstallClick = { path -> onEvent(SettingsUiEvent.InstallReadyApk(path)) },
+                onRetryClick = { onEvent(SettingsUiEvent.CheckOtaUpdate) },
+                onSkipVersion = { versionName -> onEvent(SettingsUiEvent.SkipOtaVersion(versionName)) },
+                onDismiss = { onEvent(SettingsUiEvent.DismissUpdateDetailsDialog) },
+            )
+        }
+        state.showPipDialog -> {
+            NamePromptDialog(
+                title = stringResource(R.string.settings_pip_title),
+                initialValue = "",
+                hint = stringResource(R.string.settings_pip_hint),
+                confirmLabel = stringResource(R.string.settings_pip_install),
+                onDismiss = { onEvent(SettingsUiEvent.DismissPipDialog) },
+                onConfirm = { onEvent(SettingsUiEvent.InstallPurePackage(it)) },
+            )
+        }
     }
 }
 

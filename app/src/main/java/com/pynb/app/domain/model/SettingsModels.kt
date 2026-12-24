@@ -32,4 +32,8 @@ data class AppSettings(
     val cellTimeoutSeconds: Int = 120,
     val otaSourceUrl: String = "pheonix6619/py-notebook",
     val autoCheckOta: Boolean = true,
+    val otaNotificationsEnabled: Boolean = true,
+    val skippedOtaVersion: String? = null,
+    val lastNotifiedOtaVersion: String? = null,
+    val notificationPermissionPrompted: Boolean = false,
 )

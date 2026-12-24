@@ -12,8 +12,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -27,51 +33,106 @@ import kotlin.coroutines.coroutineContext
 @Singleton
 class OtaUpdateRepositoryImpl @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val notificationPublisher: OtaNotificationPublisher,
+    private val updateScheduler: OtaUpdateScheduler,
 ) : OtaUpdateRepository {
+
+    private val _status = MutableStateFlow<OtaStatus>(OtaStatus.Idle)
+    override val status: StateFlow<OtaStatus> = _status.asStateFlow()
+    private val checkMutex = Mutex()
 
     override fun getInstalledVersionName(): String {
         val info = context.packageManager.getPackageInfo(context.packageName, 0)
         return info.versionName ?: "1.0.0"
     }
 
+    override fun syncBackgroundSchedule(enabled: Boolean) {
+        updateScheduler.syncSchedule(enabled)
+    }
+
+    override fun canPostNotifications(): Boolean = notificationPublisher.canPostNotifications()
+
+    override fun notifyUpdateAvailable(release: OtaReleaseInfo): Boolean =
+        notificationPublisher.showUpdateAvailableNotification(release)
+
+    override fun cancelUpdateNotification() {
+        notificationPublisher.cancelUpdateNotification()
+    }
+
     override suspend fun checkForUpdate(repoSlugOrManifestUrl: String): OtaStatus = withContext(Dispatchers.IO) {
-        val current = getInstalledVersionName()
-        var conn: HttpURLConnection? = null
-        try {
-            val endpoint = resolveEndpoint(repoSlugOrManifestUrl)
-            conn = openHttpsConnection(
-                urlString = endpoint,
-                connectTimeoutMs = 10_000,
-                readTimeoutMs = 15_000,
-                accept = "application/vnd.github+json",
-                userAgent = "py-nb-android/$current",
-            )
-            val code = conn.responseCode
-            if (code == 404) {
-                return@withContext OtaStatus.UpToDate(current)
+        checkMutex.withLock {
+            val existing = _status.value
+            if (existing is OtaStatus.Downloading) {
+                return@withLock existing
             }
-            if (code !in 200..299) {
-                return@withContext OtaStatus.Error("Update check failed (HTTP $code)")
+            _status.update { current -> if (current is OtaStatus.Downloading) current else OtaStatus.Checking }
+            val currentVersion = getInstalledVersionName()
+            var conn: HttpURLConnection? = null
+            try {
+                val endpoint = resolveEndpoint(repoSlugOrManifestUrl)
+                conn = openHttpsConnection(
+                    urlString = endpoint,
+                    connectTimeoutMs = 10_000,
+                    readTimeoutMs = 15_000,
+                    accept = "application/vnd.github+json",
+                    userAgent = "py-nb-android/$currentVersion",
+                )
+                val code = conn.responseCode
+                val resolved = if (code == 404) {
+                    OtaStatus.UpToDate(currentVersion)
+                } else if (code !in 200..299) {
+                    OtaStatus.Error("Update check failed (HTTP $code)")
+                } else {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val release = parseReleasePayload(body)
+                    if (release == null) {
+                        OtaStatus.Error("No valid HTTPS .apk asset found in latest release")
+                    } else if (OtaVersionComparator.isNewer(release.versionName, currentVersion)) {
+                        OtaStatus.UpdateAvailable(release)
+                    } else {
+                        OtaStatus.UpToDate(currentVersion)
+                    }
+                }
+                if (resolved is OtaStatus.UpToDate) {
+                    notificationPublisher.cancelUpdateNotification()
+                }
+                var finalStatus: OtaStatus = resolved
+                _status.update { current ->
+                    finalStatus = if (current is OtaStatus.Downloading) current else resolved
+                    finalStatus
+                }
+                finalStatus
+            } catch (cancel: CancellationException) {
+                _status.update { state -> if (state is OtaStatus.Checking) OtaStatus.Idle else state }
+                throw cancel
+            } catch (err: Exception) {
+                val error = OtaStatus.Error(err.message ?: "Unable to check for updates")
+                var finalStatus: OtaStatus = error
+                _status.update { current ->
+                    finalStatus = if (current is OtaStatus.Downloading) current else error
+                    finalStatus
+                }
+                finalStatus
+            } finally {
+                conn?.disconnect()
             }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val release = parseReleasePayload(body)
-                ?: return@withContext OtaStatus.Error("No valid HTTPS .apk asset found in latest release")
-            if (OtaVersionComparator.isNewer(release.versionName, current)) {
-                OtaStatus.UpdateAvailable(release)
-            } else {
-                OtaStatus.UpToDate(current)
-            }
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (err: Exception) {
-            OtaStatus.Error(err.message ?: "Unable to check for updates")
-        } finally {
-            conn?.disconnect()
         }
     }
 
     override fun downloadUpdate(release: OtaReleaseInfo): Flow<OtaStatus> = flow {
-        emit(OtaStatus.Downloading(0f, 0L, release.sizeBytes))
+        val initial = OtaStatus.Downloading(0f, 0L, release.sizeBytes)
+        var started = false
+        _status.update { current ->
+            if (current is OtaStatus.Downloading) {
+                started = false
+                current
+            } else {
+                started = true
+                initial
+            }
+        }
+        if (!started) return@flow
+        emit(initial)
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
         val targetApk = File(updatesDir, "py-nb-update.apk")
         val tempApk = File(updatesDir, "py-nb-update.apk.tmp")
@@ -87,7 +148,9 @@ class OtaUpdateRepositoryImpl @Inject constructor(
             )
             val code = conn.responseCode
             if (code !in 200..299) {
-                emit(OtaStatus.Error("Download failed (HTTP $code)"))
+                val error = OtaStatus.Error("Download failed (HTTP $code)")
+                _status.update { error }
+                emit(error)
                 return@flow
             }
             val total = conn.contentLengthLong.takeIf { it > 0 } ?: release.sizeBytes
@@ -108,7 +171,9 @@ class OtaUpdateRepositoryImpl @Inject constructor(
                         if (downloaded - lastEmitBytes >= 128 * 1024 || downloaded == total) {
                             lastEmitBytes = downloaded
                             val fraction = if (total > 0) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
-                            emit(OtaStatus.Downloading(fraction, downloaded, total))
+                            val progress = OtaStatus.Downloading(fraction, downloaded, total)
+                            _status.update { progress }
+                            emit(progress)
                         }
                     }
                 }
@@ -118,13 +183,17 @@ class OtaUpdateRepositoryImpl @Inject constructor(
             val expected = release.expectedSha256?.lowercase()
             if (expected != null && computedSha != expected) {
                 tempApk.delete()
-                emit(OtaStatus.Error("APK SHA-256 verification failed"))
+                val error = OtaStatus.Error("APK SHA-256 verification failed")
+                _status.update { error }
+                emit(error)
                 return@flow
             }
 
             if (!verifyApkSignatureMatchesInstalled(tempApk)) {
                 tempApk.delete()
-                emit(OtaStatus.Error("APK package or signing certificate verification failed"))
+                val error = OtaStatus.Error("APK package or signing certificate verification failed")
+                _status.update { error }
+                emit(error)
                 return@flow
             }
 
@@ -133,13 +202,20 @@ class OtaUpdateRepositoryImpl @Inject constructor(
                 tempApk.copyTo(targetApk, overwrite = true)
                 tempApk.delete()
             }
-            emit(OtaStatus.ReadyToInstall(targetApk.absolutePath))
+            val ready = OtaStatus.ReadyToInstall(targetApk.absolutePath)
+            _status.update { ready }
+            emit(ready)
         } catch (cancel: CancellationException) {
             tempApk.delete()
+            _status.update { state ->
+                if (state is OtaStatus.Downloading) OtaStatus.UpdateAvailable(release) else state
+            }
             throw cancel
         } catch (err: Exception) {
             tempApk.delete()
-            emit(OtaStatus.Error(err.message ?: "APK download failed"))
+            val error = OtaStatus.Error(err.message ?: "APK download failed")
+            _status.update { error }
+            emit(error)
         } finally {
             conn?.disconnect()
         }

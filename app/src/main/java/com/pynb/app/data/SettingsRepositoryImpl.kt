@@ -48,6 +48,10 @@ class SettingsRepositoryImpl @Inject constructor(
             cellTimeoutSeconds = prefs.getInt("cell_timeout_seconds", 120).coerceIn(30, 600),
             otaSourceUrl = prefs.getString("ota_source_url", "pheonix6619/py-notebook").orEmpty().ifBlank { "pheonix6619/py-notebook" },
             autoCheckOta = prefs.getBoolean("auto_check_ota", true),
+            otaNotificationsEnabled = prefs.getBoolean("ota_notifications_enabled", true),
+            skippedOtaVersion = prefs.getString("skipped_ota_version", null)?.ifBlank { null },
+            lastNotifiedOtaVersion = prefs.getString("last_notified_ota_version", null)?.ifBlank { null },
+            notificationPermissionPrompted = prefs.getBoolean("notification_permission_prompted", false),
         )
     }
 
@@ -65,6 +69,10 @@ class SettingsRepositoryImpl @Inject constructor(
             .putInt("cell_timeout_seconds", value.cellTimeoutSeconds)
             .putString("ota_source_url", value.otaSourceUrl)
             .putBoolean("auto_check_ota", value.autoCheckOta)
+            .putBoolean("ota_notifications_enabled", value.otaNotificationsEnabled)
+            .putString("skipped_ota_version", value.skippedOtaVersion)
+            .putString("last_notified_ota_version", value.lastNotifiedOtaVersion)
+            .putBoolean("notification_permission_prompted", value.notificationPermissionPrompted)
             .apply()
     }
 }

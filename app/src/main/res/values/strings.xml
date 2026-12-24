@@ -99,10 +99,59 @@
     <string name="settings_ota_section">App Updates (OTA)</string>
     <string name="settings_ota_source">Update source (GitHub owner/repo or manifest JSON URL)</string>
     <string name="settings_ota_auto">Check automatically</string>
-    <string name="settings_ota_auto_desc">Check for new APK builds when opening Settings</string>
+    <string name="settings_ota_auto_desc">Check on app launch and periodically in the background</string>
+    <string name="settings_ota_notifications">Update notifications</string>
+    <string name="settings_ota_notifications_desc">Show a notification when a new release is available</string>
+    <string name="settings_ota_permissions_title">Update permissions</string>
+    <string name="settings_ota_perm_notifications">Notifications</string>
+    <string name="settings_ota_perm_install">Install unknown apps</string>
+    <string name="settings_ota_perm_allowed">Allowed</string>
+    <string name="settings_ota_perm_required">Required</string>
+    <string name="settings_ota_perm_allow">Allow</string>
+    <string name="settings_ota_perm_settings">Settings</string>
+    <string name="settings_ota_perm_notifications_hint">Enable notifications in system settings to receive update alerts.</string>
     <string name="settings_ota_check">Check for updates</string>
+    <string name="settings_ota_checking">Checking latest release…</string>
+    <string name="settings_ota_up_to_date">Up to date (v%1$s)</string>
+    <string name="settings_ota_available">Update available: %1$s (%2$s)</string>
+    <string name="settings_ota_available_no_size">Update available: %1$s</string>
+    <string name="settings_ota_downloading">Downloading APK… %1$d%%</string>
+    <string name="settings_ota_downloading_unknown">Downloading APK…</string>
+    <string name="settings_ota_downloading_progress">%1$s / %2$s (%3$d%%)</string>
     <string name="settings_ota_download">Download &amp; Install</string>
     <string name="settings_ota_install_ready">Install APK</string>
+    <string name="settings_ota_install_ready_body">The update APK is verified and ready to install.</string>
+    <string name="settings_ota_view_details">Details</string>
+
+    <string name="ota_notification_channel_name">App updates</string>
+    <string name="ota_notification_channel_desc">Alerts when a newer version of py-nb is ready to download</string>
+    <string name="ota_notification_title">py-nb update available (%1$s)</string>
+    <string name="ota_notification_body">Version %1$s (%2$s) is ready to download. Tap to view details.</string>
+    <string name="ota_notification_body_no_size">Version %1$s is ready to download. Tap to view details.</string>
+    <string name="ota_notification_action_view">Update</string>
+
+    <string name="ota_popup_title">Update available</string>
+    <string name="ota_popup_version_line">%1$s (current: v%2$s)</string>
+    <string name="ota_popup_download_size">Download size: %1$s</string>
+    <string name="ota_popup_release_notes">What\'s new</string>
+    <string name="ota_popup_later">Later</string>
+    <string name="ota_popup_skip">Skip version</string>
+    <string name="ota_popup_hide">Hide</string>
+    <string name="ota_popup_retry">Retry</string>
+    <string name="ota_popup_downloading_title">Downloading update…</string>
+    <string name="ota_popup_ready_title">Ready to install</string>
+    <string name="ota_popup_error_title">Update failed</string>
+
+    <string name="ota_perm_notif_title">Allow update notifications?</string>
+    <string name="ota_perm_notif_body">py-nb can send a notification when a new release is available so you can review and install updates right away.</string>
+    <string name="ota_perm_notif_allow">Allow</string>
+    <string name="ota_perm_notif_later">Not now</string>
+
+    <string name="ota_perm_install_title">Allow installing updates?</string>
+    <string name="ota_perm_install_body">Android requires allowing \"Install unknown apps\" for py-nb before it can install a downloaded update APK. You can also download now and grant permission later.</string>
+    <string name="ota_perm_install_open_settings">Open Settings</string>
+    <string name="ota_perm_install_download_anyway">Download anyway</string>
+    <string name="ota_perm_install_snack">Allow \'Install unknown apps\' for py-nb, then tap Install APK.</string>
 
     <string name="completion_tab_accept">⇥ Tab</string>
     <string name="completion_accept_hint">Tab to accept</string>
